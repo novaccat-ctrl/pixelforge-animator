@@ -4,6 +4,7 @@ import {
   Eraser,
   Film,
   Grid,
+  Image as ImageIcon,
   Layers,
   PaintBucket,
   Pause,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   Undo2,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import {
   ANIMATION_LABELS,
@@ -23,19 +25,24 @@ import {
   AnimationType,
   CharacterParts,
   EditMode,
-  GRID_SIZE,
+  GenerationFormat,
+  GridSize,
   PART_LABELS,
   PART_ORDER,
   PartName,
   PixelGrid,
   ToolType,
+  getGridSize,
 } from './types/pixel';
 import { RETRO_PALETTE } from './utils/color';
 import {
-  buildCharacterFromConfig,
+  buildRpg64Character,
+  buildRetro24Character,
   cloneParts,
   generateCharacterByPrompt,
   generateConfigWithAI,
+  generateImageWithAIHorde,
+  imageToCharacterParts,
 } from './engine/generator';
 import { flattenParts, generateAnimations } from './engine/animator';
 import {
@@ -46,16 +53,15 @@ import {
 } from './utils/exporter';
 
 const PRESETS = [
+  'Разбойник в темном капюшоне с ремнями, подсумком и кинжалом',
   'Рыцарь в синей броне с золотым шлемом, красным плащом и мечом',
+  'Красный демон воин с рогами, хвостом и кнутом',
   'Маг в фиолетовой мантии со шляпой и сияющим посохом',
-  'Киберпанк ниндзя в темном худи с неоновым визором и катаной',
+  'Киберпанк ниндзя с неоновым визором и катаной',
   'Зеленый гоблин воин с топором и щитом',
-  'Черный кот пират с золотой короной и кинжалом',
-  'Скелет лучник в красном плаще с луком',
 ];
 
-const CANVAS_PX = 480;
-const CELL_PX = CANVAS_PX / GRID_SIZE;
+const CANVAS_PX = 512;
 
 interface HistorySnapshot {
   parts: CharacterParts;
@@ -74,41 +80,52 @@ function FrameThumb({
   onClick: () => void;
 }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
+  const gridSize = getGridSize(grid);
 
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, GRID_SIZE, GRID_SIZE);
-    for (let y = 0; y < GRID_SIZE; y++) {
-      for (let x = 0; x < GRID_SIZE; x++) {
-        const c = grid[y * GRID_SIZE + x];
+    ctx.clearRect(0, 0, gridSize, gridSize);
+    for (let y = 0; y < gridSize; y++) {
+      for (let x = 0; x < gridSize; x++) {
+        const c = grid[y * gridSize + x];
         if (c) {
           ctx.fillStyle = c;
           ctx.fillRect(x, y, 1, 1);
         }
       }
     }
-  }, [grid]);
+  }, [grid, gridSize]);
 
   return (
     <button className={`frame-thumb ${selected ? 'selected' : ''}`} onClick={onClick} type="button">
-      <canvas ref={ref} width={GRID_SIZE} height={GRID_SIZE} />
+      <canvas ref={ref} width={gridSize} height={gridSize} />
       <span>{label}</span>
     </button>
   );
 }
 
 export function App() {
+  const [format, setFormat] = useState<GenerationFormat>('rpg64');
+  const [targetRes, setTargetRes] = useState<GridSize>(64);
   const [prompt, setPrompt] = useState(PRESETS[0]);
   const [seedOffset, setSeedOffset] = useState(0);
 
-  const initialParts = useMemo(() => generateCharacterByPrompt(PRESETS[0], 0), []);
+  // Image-to-pixel settings
+  const [bgTolerance, setBgTolerance] = useState(36);
+  const [maxColors, setMaxColors] = useState(24);
+  const lastUploadedImgRef = useRef<HTMLImageElement | null>(null);
+
+  const initialParts = useMemo(() => generateCharacterByPrompt(PRESETS[0], 0, 64), []);
   const initialAnims = useMemo(() => generateAnimations(initialParts), [initialParts]);
 
   const [parts, setParts] = useState<CharacterParts>(initialParts);
   const [animations, setAnimations] = useState<AnimationMap>(initialAnims);
+
+  const gridSize = getGridSize(parts.head);
+  const cellPx = CANVAS_PX / gridSize;
 
   const [history, setHistory] = useState<HistorySnapshot[]>([
     { parts: initialParts, animations: initialAnims },
@@ -120,7 +137,7 @@ export function App() {
   const [activePart, setActivePart] = useState<PartName>('head');
   const [tool, setTool] = useState<ToolType>('pencil');
   const [color, setColor] = useState('#2563eb');
-  const [showGrid, setShowGrid] = useState(true);
+  const [showGrid, setShowGrid] = useState(false);
   const [onionSkin, setOnionSkin] = useState(true);
   const [mirrorX, setMirrorX] = useState(false);
 
@@ -132,17 +149,19 @@ export function App() {
   const [fps, setFps] = useState(6);
   const [previewBg, setPreviewBg] = useState<'transparent' | 'dark' | 'grass'>('dark');
 
-  // Optional AI modal
+  // AI / Status state
   const [showAiModal, setShowAiModal] = useState(false);
   const [aiKey, setAiKey] = useState('');
   const [aiBaseUrl, setAiBaseUrl] = useState('https://api.openai.com/v1');
   const [aiModel, setAiModel] = useState('gpt-4o-mini');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<string | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const isDrawingRef = useRef(false);
   const dirtyStrokeRef = useRef(false);
 
@@ -150,13 +169,22 @@ export function App() {
     (nextParts: CharacterParts, nextAnims: AnimationMap) => {
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIdx + 1);
-        const updated = [...sliced, { parts: cloneParts(nextParts), animations: nextAnims }].slice(-40);
+        const updated = [...sliced, { parts: cloneParts(nextParts), animations: nextAnims }].slice(
+          -35
+        );
         setHistoryIdx(updated.length - 1);
         return updated;
       });
     },
     [historyIdx]
   );
+
+  const applyNewParts = (nextParts: CharacterParts) => {
+    const nextAnims = generateAnimations(nextParts);
+    setParts(nextParts);
+    setAnimations(nextAnims);
+    pushHistory(nextParts, nextAnims);
+  };
 
   const handleUndo = () => {
     if (historyIdx <= 0) return;
@@ -174,33 +202,106 @@ export function App() {
     setHistoryIdx(historyIdx + 1);
   };
 
-  const handleGenerate = async (customPrompt?: string, nextSeed?: number) => {
+  const handleGenerate = async (
+    customPrompt?: string,
+    nextSeed?: number,
+    overrideFormat?: GenerationFormat
+  ) => {
     const text = (customPrompt ?? prompt).trim() || 'герой';
     const seed = nextSeed ?? seedOffset;
+    const activeFmt = overrideFormat ?? format;
+
+    if (activeFmt === 'image') {
+      if (lastUploadedImgRef.current) {
+        const nextParts = imageToCharacterParts(
+          lastUploadedImgRef.current,
+          targetRes,
+          bgTolerance,
+          maxColors
+        );
+        applyNewParts(nextParts);
+      } else {
+        imageInputRef.current?.click();
+      }
+      return;
+    }
+
+    if (activeFmt === 'ai_horde') {
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      try {
+        setIsBusy(true);
+        setAiStatus('Подключение к AI Horde...');
+        const img = await generateImageWithAIHorde(text, setAiStatus, ctrl.signal);
+        lastUploadedImgRef.current = img;
+        const nextParts = imageToCharacterParts(img, targetRes, bgTolerance, maxColors);
+        applyNewParts(nextParts);
+        setAiStatus(null);
+      } catch (err) {
+        setAiStatus(err instanceof Error ? err.message : 'Ошибка нейросети');
+      } finally {
+        setIsBusy(false);
+      }
+      return;
+    }
+
+    const resSize: GridSize = activeFmt === 'retro24' ? 24 : 64;
+    setTargetRes(resSize);
 
     if (aiKey.trim() && customPrompt === undefined) {
       try {
-        setAiLoading(true);
-        setAiError(null);
+        setIsBusy(true);
+        setAiStatus('Запрос к AI API...');
         const cfg = await generateConfigWithAI(text, aiKey.trim(), aiBaseUrl, aiModel);
-        const newParts = buildCharacterFromConfig(cfg);
-        const newAnims = generateAnimations(newParts);
-        setParts(newParts);
-        setAnimations(newAnims);
-        pushHistory(newParts, newAnims);
-        setAiLoading(false);
+        const nextParts =
+          resSize === 64 ? buildRpg64Character(cfg) : buildRetro24Character(cfg);
+        applyNewParts(nextParts);
+        setAiStatus(null);
+        setIsBusy(false);
         return;
       } catch (err) {
-        setAiLoading(false);
-        setAiError(err instanceof Error ? err.message : 'Ошибка AI, применён локальный генератор');
+        setIsBusy(false);
+        setAiStatus(err instanceof Error ? err.message : 'Ошибка AI, применён локальный движок');
       }
     }
 
-    const newParts = generateCharacterByPrompt(text, seed);
-    const newAnims = generateAnimations(newParts);
-    setParts(newParts);
-    setAnimations(newAnims);
-    pushHistory(newParts, newAnims);
+    setAiStatus(null);
+    const nextParts = generateCharacterByPrompt(text, seed, resSize);
+    applyNewParts(nextParts);
+  };
+
+  const handleUploadSourceImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        lastUploadedImgRef.current = img;
+        setFormat('image');
+        const nextParts = imageToCharacterParts(img, targetRes, bgTolerance, maxColors);
+        applyNewParts(nextParts);
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleReprocessImage = (nextTol: number, nextColors: number, nextRes: GridSize) => {
+    setBgTolerance(nextTol);
+    setMaxColors(nextColors);
+    setTargetRes(nextRes);
+    if (lastUploadedImgRef.current) {
+      const nextParts = imageToCharacterParts(
+        lastUploadedImgRef.current,
+        nextRes,
+        nextTol,
+        nextColors
+      );
+      applyNewParts(nextParts);
+    }
   };
 
   const handleRebuildAnimations = () => {
@@ -209,7 +310,6 @@ export function App() {
     pushHistory(parts, rebuilt);
   };
 
-  // Extracted palette from current character
   const characterPalette = useMemo(() => {
     const set = new Set<string>();
     const currentGrid = flattenParts(parts);
@@ -219,7 +319,6 @@ export function App() {
     return Array.from(set).slice(0, 16);
   }, [parts]);
 
-  // Animation playback loop
   useEffect(() => {
     if (!isPlaying) return;
     const id = window.setInterval(() => {
@@ -228,7 +327,7 @@ export function App() {
     return () => window.clearInterval(id);
   }, [isPlaying, fps]);
 
-  // Draw Preview Canvas
+  // Preview Canvas
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
@@ -236,38 +335,40 @@ export function App() {
     if (!ctx) return;
 
     const size = canvas.width;
-    const scale = size / GRID_SIZE;
+    const scale = size / gridSize;
     ctx.clearRect(0, 0, size, size);
 
     if (previewBg === 'dark') {
       ctx.fillStyle = '#0b0d14';
       ctx.fillRect(0, 0, size, size);
       ctx.fillStyle = '#1e293b';
-      ctx.fillRect(0, size - scale * 2, size, scale * 2);
+      ctx.fillRect(0, size - Math.max(8, scale * 2), size, Math.max(8, scale * 2));
     } else if (previewBg === 'grass') {
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(0, 0, size, size);
       ctx.fillStyle = '#15803d';
-      ctx.fillRect(0, size - scale * 2, size, scale * 2);
+      ctx.fillRect(0, size - Math.max(10, scale * 2), size, Math.max(10, scale * 2));
       ctx.fillStyle = '#451a03';
-      ctx.fillRect(0, size - scale, size, scale);
+      ctx.fillRect(0, size - Math.max(5, scale), size, Math.max(5, scale));
     }
 
     const frameIdx = isPlaying ? playFrameIdx : selectedFrameIdx;
     const frameGrid = animations[activeAnim][frameIdx] ?? animations[activeAnim][0];
+    const fSize = getGridSize(frameGrid);
+    const fScale = size / fSize;
 
-    for (let y = 0; y < GRID_SIZE; y++) {
-      for (let x = 0; x < GRID_SIZE; x++) {
-        const c = frameGrid[y * GRID_SIZE + x];
+    for (let y = 0; y < fSize; y++) {
+      for (let x = 0; x < fSize; x++) {
+        const c = frameGrid[y * fSize + x];
         if (c) {
           ctx.fillStyle = c;
-          ctx.fillRect(x * scale, y * scale, scale, scale);
+          ctx.fillRect(x * fScale, y * fScale, Math.ceil(fScale), Math.ceil(fScale));
         }
       }
     }
-  }, [animations, activeAnim, isPlaying, playFrameIdx, selectedFrameIdx, previewBg]);
+  }, [animations, activeAnim, isPlaying, playFrameIdx, selectedFrameIdx, previewBg, gridSize]);
 
-  // Draw Main Editor Canvas
+  // Main Editor Canvas
   useEffect(() => {
     const canvas = mainCanvasRef.current;
     if (!canvas) return;
@@ -277,33 +378,31 @@ export function App() {
     ctx.clearRect(0, 0, CANVAS_PX, CANVAS_PX);
 
     if (editMode === 'rig') {
-      // Draw non-active parts slightly dimmed so active layer stands out
       for (const partName of PART_ORDER) {
         const grid = parts[partName];
         ctx.globalAlpha = partName === activePart ? 1 : 0.45;
-        for (let y = 0; y < GRID_SIZE; y++) {
-          for (let x = 0; x < GRID_SIZE; x++) {
-            const c = grid[y * GRID_SIZE + x];
+        for (let y = 0; y < gridSize; y++) {
+          for (let x = 0; x < gridSize; x++) {
+            const c = grid[y * gridSize + x];
             if (c) {
               ctx.fillStyle = c;
-              ctx.fillRect(x * CELL_PX, y * CELL_PX, CELL_PX, CELL_PX);
+              ctx.fillRect(x * cellPx, y * cellPx, cellPx, cellPx);
             }
           }
         }
       }
       ctx.globalAlpha = 1;
     } else {
-      // Frame edit mode: optional onion skin of previous frame
       if (onionSkin) {
         const prevIdx = (selectedFrameIdx + 3) % 4;
         const prevFrame = animations[activeAnim][prevIdx];
         ctx.globalAlpha = 0.25;
-        for (let y = 0; y < GRID_SIZE; y++) {
-          for (let x = 0; x < GRID_SIZE; x++) {
-            const c = prevFrame[y * GRID_SIZE + x];
+        for (let y = 0; y < gridSize; y++) {
+          for (let x = 0; x < gridSize; x++) {
+            const c = prevFrame[y * gridSize + x];
             if (c) {
               ctx.fillStyle = c;
-              ctx.fillRect(x * CELL_PX, y * CELL_PX, CELL_PX, CELL_PX);
+              ctx.fillRect(x * cellPx, y * cellPx, cellPx, cellPx);
             }
           }
         }
@@ -311,12 +410,12 @@ export function App() {
       }
 
       const frame = animations[activeAnim][selectedFrameIdx];
-      for (let y = 0; y < GRID_SIZE; y++) {
-        for (let x = 0; x < GRID_SIZE; x++) {
-          const c = frame[y * GRID_SIZE + x];
+      for (let y = 0; y < gridSize; y++) {
+        for (let x = 0; x < gridSize; x++) {
+          const c = frame[y * gridSize + x];
           if (c) {
             ctx.fillStyle = c;
-            ctx.fillRect(x * CELL_PX, y * CELL_PX, CELL_PX, CELL_PX);
+            ctx.fillRect(x * cellPx, y * cellPx, cellPx, cellPx);
           }
         }
       }
@@ -325,8 +424,8 @@ export function App() {
     if (showGrid) {
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
       ctx.lineWidth = 1;
-      for (let i = 1; i < GRID_SIZE; i++) {
-        const pos = i * CELL_PX + 0.5;
+      for (let i = 1; i < gridSize; i++) {
+        const pos = i * cellPx + 0.5;
         ctx.beginPath();
         ctx.moveTo(pos, 0);
         ctx.lineTo(pos, CANVAS_PX);
@@ -338,17 +437,28 @@ export function App() {
         ctx.stroke();
       }
     }
-  }, [parts, animations, editMode, activePart, activeAnim, selectedFrameIdx, showGrid, onionSkin]);
+  }, [
+    parts,
+    animations,
+    editMode,
+    activePart,
+    activeAnim,
+    selectedFrameIdx,
+    showGrid,
+    onionSkin,
+    gridSize,
+    cellPx,
+  ]);
 
   const floodFill = (grid: PixelGrid, startX: number, startY: number, fillColor: string | null) => {
-    const target = grid[startY * GRID_SIZE + startX];
+    const target = grid[startY * gridSize + startX];
     if (target === fillColor) return grid;
     const next = [...grid];
     const stack: Array<[number, number]> = [[startX, startY]];
     while (stack.length > 0) {
       const [cx, cy] = stack.pop()!;
-      const idx = cy * GRID_SIZE + cx;
-      if (cx < 0 || cx >= GRID_SIZE || cy < 0 || cy >= GRID_SIZE) continue;
+      const idx = cy * gridSize + cx;
+      if (cx < 0 || cx >= gridSize || cy < 0 || cy >= gridSize) continue;
       if (next[idx] !== target) continue;
       next[idx] = fillColor;
       stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
@@ -357,8 +467,8 @@ export function App() {
   };
 
   const applyToolAt = (x: number, y: number, overrideErase = false) => {
-    if (x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) return;
-    const idx = y * GRID_SIZE + x;
+    if (x < 0 || x >= gridSize || y < 0 || y >= gridSize) return;
+    const idx = y * gridSize + x;
     const effectiveTool: ToolType = overrideErase ? 'eraser' : tool;
 
     if (effectiveTool === 'picker') {
@@ -383,8 +493,8 @@ export function App() {
         updatedLayer = [...currentLayer];
         updatedLayer[idx] = paintVal;
         if (mirrorX) {
-          const mx = GRID_SIZE - 1 - x;
-          updatedLayer[y * GRID_SIZE + mx] = paintVal;
+          const mx = gridSize - 1 - x;
+          updatedLayer[y * gridSize + mx] = paintVal;
         }
       }
       const nextParts = { ...parts, [activePart]: updatedLayer };
@@ -401,8 +511,8 @@ export function App() {
         updatedFrame = [...currentFrame];
         updatedFrame[idx] = paintVal;
         if (mirrorX) {
-          const mx = GRID_SIZE - 1 - x;
-          updatedFrame[y * GRID_SIZE + mx] = paintVal;
+          const mx = gridSize - 1 - x;
+          updatedFrame[y * gridSize + mx] = paintVal;
         }
       }
       const nextAnimFrames = animations[activeAnim].map((f, i) =>
@@ -415,8 +525,8 @@ export function App() {
 
   const getCellFromPointer = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.floor(((e.clientX - rect.left) / rect.width) * GRID_SIZE);
-    const y = Math.floor(((e.clientY - rect.top) / rect.height) * GRID_SIZE);
+    const x = Math.floor(((e.clientX - rect.left) / rect.width) * gridSize);
+    const y = Math.floor(((e.clientY - rect.top) / rect.height) * gridSize);
     return [x, y];
   };
 
@@ -465,7 +575,6 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {/* Top Prompt & Controls */}
       <header className="topbar">
         <div className="topbar-row">
           <div className="brand">
@@ -473,64 +582,177 @@ export function App() {
             <span>PixelForge Animator</span>
           </div>
 
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              className={`btn ${format === 'rpg64' ? 'btn-active' : ''}`}
+              onClick={() => {
+                setFormat('rpg64');
+                handleGenerate(prompt, seedOffset, 'rpg64');
+              }}
+              type="button"
+            >
+              RPG 64×64
+            </button>
+            <button
+              className={`btn ${format === 'retro24' ? 'btn-active' : ''}`}
+              onClick={() => {
+                setFormat('retro24');
+                handleGenerate(prompt, seedOffset, 'retro24');
+              }}
+              type="button"
+            >
+              Ретро 24×24
+            </button>
+            <button
+              className={`btn ${format === 'image' ? 'btn-active' : ''}`}
+              onClick={() => {
+                setFormat('image');
+                imageInputRef.current?.click();
+              }}
+              type="button"
+            >
+              <ImageIcon size={14} />
+              Из картинки
+            </button>
+            <button
+              className={`btn ${format === 'ai_horde' ? 'btn-active' : ''}`}
+              onClick={() => setFormat('ai_horde')}
+              title="Бесплатная генерация картинок нейросетью (без ключа, ~30–50 сек)"
+              type="button"
+            >
+              <Wand2 size={14} />
+              Нейросеть (Бесплатно)
+            </button>
+          </div>
+        </div>
+
+        <div className="topbar-row">
           <input
             className="prompt-input"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleGenerate()}
-            placeholder="Опишите персонажа (например: рыцарь в синей броне с красным плащом и мечом)..."
+            placeholder="Опишите персонажа (или выберите формат «Из картинки» для загрузки готового арта)..."
           />
 
-          <button
-            className="btn btn-primary"
-            onClick={() => handleGenerate()}
-            disabled={aiLoading}
-            type="button"
-          >
-            <Sparkles size={15} />
-            {aiLoading ? 'Генерация...' : 'Сгенерировать'}
-          </button>
+          {isBusy && format === 'ai_horde' ? (
+            <button
+              className="btn"
+              style={{ borderColor: '#ef4444', color: '#fca5a5' }}
+              onClick={() => abortRef.current?.abort()}
+              type="button"
+            >
+              Отменить
+            </button>
+          ) : (
+            <button
+              className="btn btn-primary"
+              onClick={() => handleGenerate()}
+              disabled={isBusy}
+              type="button"
+            >
+              <Sparkles size={15} />
+              {isBusy ? 'Генерация...' : format === 'image' ? 'Загрузить картинку' : 'Сгенерировать'}
+            </button>
+          )}
 
-          <button
-            className="btn"
-            onClick={() => {
-              const nextSeed = seedOffset + 1;
-              setSeedOffset(nextSeed);
-              handleGenerate(prompt, nextSeed);
-            }}
-            title="Случайный вариант по тому же описанию"
-            type="button"
-          >
-            <RefreshCw size={15} />
-            Вариант
-          </button>
+          {(format === 'rpg64' || format === 'retro24') && (
+            <button
+              className="btn"
+              onClick={() => {
+                const nextSeed = seedOffset + 1;
+                setSeedOffset(nextSeed);
+                handleGenerate(prompt, nextSeed);
+              }}
+              title="Случайный вариант по тому же описанию"
+              type="button"
+            >
+              <RefreshCw size={15} />
+              Вариант
+            </button>
+          )}
 
           <button
             className={`btn ${aiKey ? 'btn-active' : ''}`}
             onClick={() => setShowAiModal(true)}
-            title="Подключить внешний AI API (опционально)"
+            title="Настройки своего AI API ключа (опционально)"
             type="button"
           >
             <Settings size={15} />
-            AI API
           </button>
 
           <button
             className="btn"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => jsonInputRef.current?.click()}
             title="Открыть проект JSON"
             type="button"
           >
             <Upload size={15} />
           </button>
           <input
-            ref={fileInputRef}
+            ref={jsonInputRef}
             type="file"
             accept="application/json"
             hidden
             onChange={handleImportJson}
           />
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={handleUploadSourceImage}
+          />
         </div>
+
+        {(format === 'image' || format === 'ai_horde') && (
+          <div className="topbar-row" style={{ gap: 16 }}>
+            <label className="hint-text" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span>Размер сетки:</span>
+              <select
+                className="btn"
+                style={{ padding: '4px 8px' }}
+                value={targetRes}
+                onChange={(e) =>
+                  handleReprocessImage(bgTolerance, maxColors, Number(e.target.value) as GridSize)
+                }
+              >
+                <option value={64}>64×64 (Детальный)</option>
+                <option value={24}>24×24 (Ретро)</option>
+              </select>
+            </label>
+
+            <label className="hint-text" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span>Удаление фона ({bgTolerance}):</span>
+              <input
+                type="range"
+                min={0}
+                max={80}
+                value={bgTolerance}
+                onChange={(e) =>
+                  handleReprocessImage(Number(e.target.value), maxColors, targetRes)
+                }
+              />
+            </label>
+
+            <label className="hint-text" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span>Цветов:</span>
+              <select
+                className="btn"
+                style={{ padding: '4px 8px' }}
+                value={maxColors}
+                onChange={(e) =>
+                  handleReprocessImage(bgTolerance, Number(e.target.value), targetRes)
+                }
+              >
+                <option value={16}>16 цветов</option>
+                <option value={24}>24 цвета</option>
+                <option value={32}>32 цвета</option>
+                <option value={0}>Все цвета</option>
+              </select>
+            </label>
+          </div>
+        )}
 
         <div className="presets-row">
           <span className="hint-text">Пресеты:</span>
@@ -540,7 +762,9 @@ export function App() {
               className="preset-chip"
               onClick={() => {
                 setPrompt(p);
-                handleGenerate(p, 0);
+                const fmt = format === 'image' ? 'rpg64' : format;
+                if (format === 'image') setFormat('rpg64');
+                handleGenerate(p, 0, fmt);
               }}
               type="button"
             >
@@ -548,12 +772,15 @@ export function App() {
             </button>
           ))}
         </div>
-        {aiError && <span className="hint-text" style={{ color: '#f87171' }}>{aiError}</span>}
+
+        {aiStatus && (
+          <span className="hint-text" style={{ color: '#38bdf8' }}>
+            {aiStatus}
+          </span>
+        )}
       </header>
 
-      {/* Main 3-Column Studio */}
       <main className="workspace">
-        {/* Left Panel: Mode, Tools, Palette, Layers */}
         <aside className="panel">
           <div>
             <div className="section-title">Режим редактирования</div>
@@ -664,18 +891,18 @@ export function App() {
             <div>
               <div className="section-title">Слои (Части тела)</div>
               <div className="layers-list">
-                {(['head', 'torso', 'cape', 'weapon', 'frontArm', 'backArm', 'leftLeg', 'rightLeg'] as PartName[]).map(
-                  (p) => (
-                    <button
-                      key={p}
-                      className={`layer-btn ${activePart === p ? 'selected' : ''}`}
-                      onClick={() => setActivePart(p)}
-                      type="button"
-                    >
-                      <span>{PART_LABELS[p]}</span>
-                    </button>
-                  )
-                )}
+                {(
+                  ['head', 'torso', 'cape', 'weapon', 'frontArm', 'backArm', 'leftLeg', 'rightLeg'] as PartName[]
+                ).map((p) => (
+                  <button
+                    key={p}
+                    className={`layer-btn ${activePart === p ? 'selected' : ''}`}
+                    onClick={() => setActivePart(p)}
+                    type="button"
+                  >
+                    <span>{PART_LABELS[p]}</span>
+                  </button>
+                ))}
               </div>
             </div>
           ) : (
@@ -686,7 +913,6 @@ export function App() {
           )}
         </aside>
 
-        {/* Center Panel: 24x24 Canvas */}
         <section className="canvas-stage">
           <div className="canvas-toolbar">
             <div style={{ display: 'flex', gap: 6 }}>
@@ -754,11 +980,10 @@ export function App() {
           </div>
 
           <span className="hint-text">
-            Холст 24×24 • Левая кнопка: рисовать • Правая кнопка: стирать
+            Холст {gridSize}×{gridSize} • Левая кнопка: рисовать • Правая кнопка: стирать
           </span>
         </section>
 
-        {/* Right Panel: Animation Preview & Export */}
         <aside className="panel">
           <div>
             <div className="section-title">Предпросмотр анимации</div>
@@ -848,7 +1073,6 @@ export function App() {
                   exportAnimatedGif(
                     animations[activeAnim],
                     fps,
-                    8,
                     previewBg === 'dark' ? '#0b0d14' : previewBg === 'grass' ? '#1e293b' : null,
                     `character-${activeAnim}.gif`
                   )
@@ -861,7 +1085,7 @@ export function App() {
 
               <button
                 className="btn"
-                onClick={() => exportSpriteSheetPng(animations, 4, 'character-spritesheet.png')}
+                onClick={() => exportSpriteSheetPng(animations, 'character-spritesheet.png')}
                 type="button"
               >
                 <Download size={15} />
@@ -873,7 +1097,6 @@ export function App() {
                 onClick={() =>
                   exportSingleFramePng(
                     animations[activeAnim][selectedFrameIdx],
-                    8,
                     'character-frame.png'
                   )
                 }
@@ -898,15 +1121,14 @@ export function App() {
         </aside>
       </main>
 
-      {/* Optional AI Settings Modal */}
       {showAiModal && (
         <div className="modal-backdrop" onClick={() => setShowAiModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ fontSize: 16 }}>Настройки AI API (опционально)</h3>
+            <h3 style={{ fontSize: 16 }}>Настройки своего AI API (опционально)</h3>
             <p className="hint-text">
-              По умолчанию приложение работает автономно в браузере. Если указать ключ
-              OpenAI-совместимого API (OpenAI, Groq, OpenRouter, Ollama), сложные описания будут
-              обрабатываться через LLM. Ключ хранится только в оперативной памяти текущей вкладки.
+              Форматы RPG 64×64, Ретро 24×24, Из картинки и Нейросеть (AI Horde) работают без
+              ключа. Здесь можно подключить свой OpenAI-совместимый ключ для разбора сложных
+              описаний в режимах RPG 64×64 / Ретро 24×24.
             </p>
             <label className="field-label">
               API Base URL
@@ -925,7 +1147,7 @@ export function App() {
               />
             </label>
             <label className="field-label">
-              API Key (оставьте пустым для локального режима)
+              API Key (оставьте пустым для автономной работы)
               <input
                 className="prompt-input"
                 type="password"
