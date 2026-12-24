@@ -1,0 +1,952 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Download,
+  Eraser,
+  Film,
+  Grid,
+  Layers,
+  PaintBucket,
+  Pause,
+  Pencil,
+  Pipette,
+  Play,
+  Redo2,
+  RefreshCw,
+  Settings,
+  Sparkles,
+  Undo2,
+  Upload,
+} from 'lucide-react';
+import {
+  ANIMATION_LABELS,
+  AnimationMap,
+  AnimationType,
+  CharacterParts,
+  EditMode,
+  GRID_SIZE,
+  PART_LABELS,
+  PART_ORDER,
+  PartName,
+  PixelGrid,
+  ToolType,
+} from './types/pixel';
+import { RETRO_PALETTE } from './utils/color';
+import {
+  buildCharacterFromConfig,
+  cloneParts,
+  generateCharacterByPrompt,
+  generateConfigWithAI,
+} from './engine/generator';
+import { flattenParts, generateAnimations } from './engine/animator';
+import {
+  exportAnimatedGif,
+  exportJsonData,
+  exportSingleFramePng,
+  exportSpriteSheetPng,
+} from './utils/exporter';
+
+const PRESETS = [
+  'Рыцарь в синей броне с золотым шлемом, красным плащом и мечом',
+  'Маг в фиолетовой мантии со шляпой и сияющим посохом',
+  'Киберпанк ниндзя в темном худи с неоновым визором и катаной',
+  'Зеленый гоблин воин с топором и щитом',
+  'Черный кот пират с золотой короной и кинжалом',
+  'Скелет лучник в красном плаще с луком',
+];
+
+const CANVAS_PX = 480;
+const CELL_PX = CANVAS_PX / GRID_SIZE;
+
+interface HistorySnapshot {
+  parts: CharacterParts;
+  animations: AnimationMap;
+}
+
+function FrameThumb({
+  grid,
+  label,
+  selected,
+  onClick,
+}: {
+  grid: PixelGrid;
+  label: string;
+  selected: boolean;
+  onClick: () => void;
+}) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, GRID_SIZE, GRID_SIZE);
+    for (let y = 0; y < GRID_SIZE; y++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        const c = grid[y * GRID_SIZE + x];
+        if (c) {
+          ctx.fillStyle = c;
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+  }, [grid]);
+
+  return (
+    <button className={`frame-thumb ${selected ? 'selected' : ''}`} onClick={onClick} type="button">
+      <canvas ref={ref} width={GRID_SIZE} height={GRID_SIZE} />
+      <span>{label}</span>
+    </button>
+  );
+}
+
+export function App() {
+  const [prompt, setPrompt] = useState(PRESETS[0]);
+  const [seedOffset, setSeedOffset] = useState(0);
+
+  const initialParts = useMemo(() => generateCharacterByPrompt(PRESETS[0], 0), []);
+  const initialAnims = useMemo(() => generateAnimations(initialParts), [initialParts]);
+
+  const [parts, setParts] = useState<CharacterParts>(initialParts);
+  const [animations, setAnimations] = useState<AnimationMap>(initialAnims);
+
+  const [history, setHistory] = useState<HistorySnapshot[]>([
+    { parts: initialParts, animations: initialAnims },
+  ]);
+  const [historyIdx, setHistoryIdx] = useState(0);
+
+  // Editor state
+  const [editMode, setEditMode] = useState<EditMode>('rig');
+  const [activePart, setActivePart] = useState<PartName>('head');
+  const [tool, setTool] = useState<ToolType>('pencil');
+  const [color, setColor] = useState('#2563eb');
+  const [showGrid, setShowGrid] = useState(true);
+  const [onionSkin, setOnionSkin] = useState(true);
+  const [mirrorX, setMirrorX] = useState(false);
+
+  // Animation state
+  const [activeAnim, setActiveAnim] = useState<AnimationType>('idle');
+  const [selectedFrameIdx, setSelectedFrameIdx] = useState(0);
+  const [playFrameIdx, setPlayFrameIdx] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [fps, setFps] = useState(6);
+  const [previewBg, setPreviewBg] = useState<'transparent' | 'dark' | 'grass'>('dark');
+
+  // Optional AI modal
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [aiKey, setAiKey] = useState('');
+  const [aiBaseUrl, setAiBaseUrl] = useState('https://api.openai.com/v1');
+  const [aiModel, setAiModel] = useState('gpt-4o-mini');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isDrawingRef = useRef(false);
+  const dirtyStrokeRef = useRef(false);
+
+  const pushHistory = useCallback(
+    (nextParts: CharacterParts, nextAnims: AnimationMap) => {
+      setHistory((prev) => {
+        const sliced = prev.slice(0, historyIdx + 1);
+        const updated = [...sliced, { parts: cloneParts(nextParts), animations: nextAnims }].slice(-40);
+        setHistoryIdx(updated.length - 1);
+        return updated;
+      });
+    },
+    [historyIdx]
+  );
+
+  const handleUndo = () => {
+    if (historyIdx <= 0) return;
+    const prev = history[historyIdx - 1];
+    setParts(cloneParts(prev.parts));
+    setAnimations(prev.animations);
+    setHistoryIdx(historyIdx - 1);
+  };
+
+  const handleRedo = () => {
+    if (historyIdx >= history.length - 1) return;
+    const next = history[historyIdx + 1];
+    setParts(cloneParts(next.parts));
+    setAnimations(next.animations);
+    setHistoryIdx(historyIdx + 1);
+  };
+
+  const handleGenerate = async (customPrompt?: string, nextSeed?: number) => {
+    const text = (customPrompt ?? prompt).trim() || 'герой';
+    const seed = nextSeed ?? seedOffset;
+
+    if (aiKey.trim() && customPrompt === undefined) {
+      try {
+        setAiLoading(true);
+        setAiError(null);
+        const cfg = await generateConfigWithAI(text, aiKey.trim(), aiBaseUrl, aiModel);
+        const newParts = buildCharacterFromConfig(cfg);
+        const newAnims = generateAnimations(newParts);
+        setParts(newParts);
+        setAnimations(newAnims);
+        pushHistory(newParts, newAnims);
+        setAiLoading(false);
+        return;
+      } catch (err) {
+        setAiLoading(false);
+        setAiError(err instanceof Error ? err.message : 'Ошибка AI, применён локальный генератор');
+      }
+    }
+
+    const newParts = generateCharacterByPrompt(text, seed);
+    const newAnims = generateAnimations(newParts);
+    setParts(newParts);
+    setAnimations(newAnims);
+    pushHistory(newParts, newAnims);
+  };
+
+  const handleRebuildAnimations = () => {
+    const rebuilt = generateAnimations(parts);
+    setAnimations(rebuilt);
+    pushHistory(parts, rebuilt);
+  };
+
+  // Extracted palette from current character
+  const characterPalette = useMemo(() => {
+    const set = new Set<string>();
+    const currentGrid = flattenParts(parts);
+    for (const c of currentGrid) {
+      if (c) set.add(c.toLowerCase());
+    }
+    return Array.from(set).slice(0, 16);
+  }, [parts]);
+
+  // Animation playback loop
+  useEffect(() => {
+    if (!isPlaying) return;
+    const id = window.setInterval(() => {
+      setPlayFrameIdx((f) => (f + 1) % 4);
+    }, Math.round(1000 / fps));
+    return () => window.clearInterval(id);
+  }, [isPlaying, fps]);
+
+  // Draw Preview Canvas
+  useEffect(() => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const size = canvas.width;
+    const scale = size / GRID_SIZE;
+    ctx.clearRect(0, 0, size, size);
+
+    if (previewBg === 'dark') {
+      ctx.fillStyle = '#0b0d14';
+      ctx.fillRect(0, 0, size, size);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(0, size - scale * 2, size, scale * 2);
+    } else if (previewBg === 'grass') {
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(0, 0, size, size);
+      ctx.fillStyle = '#15803d';
+      ctx.fillRect(0, size - scale * 2, size, scale * 2);
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(0, size - scale, size, scale);
+    }
+
+    const frameIdx = isPlaying ? playFrameIdx : selectedFrameIdx;
+    const frameGrid = animations[activeAnim][frameIdx] ?? animations[activeAnim][0];
+
+    for (let y = 0; y < GRID_SIZE; y++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        const c = frameGrid[y * GRID_SIZE + x];
+        if (c) {
+          ctx.fillStyle = c;
+          ctx.fillRect(x * scale, y * scale, scale, scale);
+        }
+      }
+    }
+  }, [animations, activeAnim, isPlaying, playFrameIdx, selectedFrameIdx, previewBg]);
+
+  // Draw Main Editor Canvas
+  useEffect(() => {
+    const canvas = mainCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, CANVAS_PX, CANVAS_PX);
+
+    if (editMode === 'rig') {
+      // Draw non-active parts slightly dimmed so active layer stands out
+      for (const partName of PART_ORDER) {
+        const grid = parts[partName];
+        ctx.globalAlpha = partName === activePart ? 1 : 0.45;
+        for (let y = 0; y < GRID_SIZE; y++) {
+          for (let x = 0; x < GRID_SIZE; x++) {
+            const c = grid[y * GRID_SIZE + x];
+            if (c) {
+              ctx.fillStyle = c;
+              ctx.fillRect(x * CELL_PX, y * CELL_PX, CELL_PX, CELL_PX);
+            }
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+    } else {
+      // Frame edit mode: optional onion skin of previous frame
+      if (onionSkin) {
+        const prevIdx = (selectedFrameIdx + 3) % 4;
+        const prevFrame = animations[activeAnim][prevIdx];
+        ctx.globalAlpha = 0.25;
+        for (let y = 0; y < GRID_SIZE; y++) {
+          for (let x = 0; x < GRID_SIZE; x++) {
+            const c = prevFrame[y * GRID_SIZE + x];
+            if (c) {
+              ctx.fillStyle = c;
+              ctx.fillRect(x * CELL_PX, y * CELL_PX, CELL_PX, CELL_PX);
+            }
+          }
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      const frame = animations[activeAnim][selectedFrameIdx];
+      for (let y = 0; y < GRID_SIZE; y++) {
+        for (let x = 0; x < GRID_SIZE; x++) {
+          const c = frame[y * GRID_SIZE + x];
+          if (c) {
+            ctx.fillStyle = c;
+            ctx.fillRect(x * CELL_PX, y * CELL_PX, CELL_PX, CELL_PX);
+          }
+        }
+      }
+    }
+
+    if (showGrid) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      for (let i = 1; i < GRID_SIZE; i++) {
+        const pos = i * CELL_PX + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(pos, 0);
+        ctx.lineTo(pos, CANVAS_PX);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, pos);
+        ctx.lineTo(CANVAS_PX, pos);
+        ctx.stroke();
+      }
+    }
+  }, [parts, animations, editMode, activePart, activeAnim, selectedFrameIdx, showGrid, onionSkin]);
+
+  const floodFill = (grid: PixelGrid, startX: number, startY: number, fillColor: string | null) => {
+    const target = grid[startY * GRID_SIZE + startX];
+    if (target === fillColor) return grid;
+    const next = [...grid];
+    const stack: Array<[number, number]> = [[startX, startY]];
+    while (stack.length > 0) {
+      const [cx, cy] = stack.pop()!;
+      const idx = cy * GRID_SIZE + cx;
+      if (cx < 0 || cx >= GRID_SIZE || cy < 0 || cy >= GRID_SIZE) continue;
+      if (next[idx] !== target) continue;
+      next[idx] = fillColor;
+      stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
+    }
+    return next;
+  };
+
+  const applyToolAt = (x: number, y: number, overrideErase = false) => {
+    if (x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) return;
+    const idx = y * GRID_SIZE + x;
+    const effectiveTool: ToolType = overrideErase ? 'eraser' : tool;
+
+    if (effectiveTool === 'picker') {
+      const sourceGrid =
+        editMode === 'rig' ? flattenParts(parts) : animations[activeAnim][selectedFrameIdx];
+      const picked = sourceGrid[idx];
+      if (picked) {
+        setColor(picked);
+        setTool('pencil');
+      }
+      return;
+    }
+
+    const paintVal = effectiveTool === 'eraser' ? null : color;
+
+    if (editMode === 'rig') {
+      const currentLayer = parts[activePart];
+      let updatedLayer: PixelGrid;
+      if (effectiveTool === 'fill') {
+        updatedLayer = floodFill(currentLayer, x, y, paintVal);
+      } else {
+        updatedLayer = [...currentLayer];
+        updatedLayer[idx] = paintVal;
+        if (mirrorX) {
+          const mx = GRID_SIZE - 1 - x;
+          updatedLayer[y * GRID_SIZE + mx] = paintVal;
+        }
+      }
+      const nextParts = { ...parts, [activePart]: updatedLayer };
+      const nextAnims = generateAnimations(nextParts);
+      setParts(nextParts);
+      setAnimations(nextAnims);
+      dirtyStrokeRef.current = true;
+    } else {
+      const currentFrame = animations[activeAnim][selectedFrameIdx];
+      let updatedFrame: PixelGrid;
+      if (effectiveTool === 'fill') {
+        updatedFrame = floodFill(currentFrame, x, y, paintVal);
+      } else {
+        updatedFrame = [...currentFrame];
+        updatedFrame[idx] = paintVal;
+        if (mirrorX) {
+          const mx = GRID_SIZE - 1 - x;
+          updatedFrame[y * GRID_SIZE + mx] = paintVal;
+        }
+      }
+      const nextAnimFrames = animations[activeAnim].map((f, i) =>
+        i === selectedFrameIdx ? updatedFrame : f
+      );
+      setAnimations({ ...animations, [activeAnim]: nextAnimFrames });
+      dirtyStrokeRef.current = true;
+    }
+  };
+
+  const getCellFromPointer = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.floor(((e.clientX - rect.left) / rect.width) * GRID_SIZE);
+    const y = Math.floor(((e.clientY - rect.top) / rect.height) * GRID_SIZE);
+    return [x, y];
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    isDrawingRef.current = true;
+    const [x, y] = getCellFromPointer(e);
+    applyToolAt(x, y, e.button === 2);
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawingRef.current || tool === 'fill' || tool === 'picker') return;
+    const [x, y] = getCellFromPointer(e);
+    applyToolAt(x, y, (e.buttons & 2) === 2);
+  };
+
+  const onPointerUp = () => {
+    if (isDrawingRef.current && dirtyStrokeRef.current) {
+      pushHistory(parts, animations);
+    }
+    isDrawingRef.current = false;
+    dirtyStrokeRef.current = false;
+  };
+
+  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (parsed.parts && parsed.animations) {
+          setParts(parsed.parts);
+          setAnimations(parsed.animations);
+          if (parsed.prompt) setPrompt(parsed.prompt);
+          pushHistory(parsed.parts, parsed.animations);
+        }
+      } catch {
+        alert('Некорректный JSON-файл проекта');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  return (
+    <div className="app-shell">
+      {/* Top Prompt & Controls */}
+      <header className="topbar">
+        <div className="topbar-row">
+          <div className="brand">
+            <Sparkles size={20} />
+            <span>PixelForge Animator</span>
+          </div>
+
+          <input
+            className="prompt-input"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleGenerate()}
+            placeholder="Опишите персонажа (например: рыцарь в синей броне с красным плащом и мечом)..."
+          />
+
+          <button
+            className="btn btn-primary"
+            onClick={() => handleGenerate()}
+            disabled={aiLoading}
+            type="button"
+          >
+            <Sparkles size={15} />
+            {aiLoading ? 'Генерация...' : 'Сгенерировать'}
+          </button>
+
+          <button
+            className="btn"
+            onClick={() => {
+              const nextSeed = seedOffset + 1;
+              setSeedOffset(nextSeed);
+              handleGenerate(prompt, nextSeed);
+            }}
+            title="Случайный вариант по тому же описанию"
+            type="button"
+          >
+            <RefreshCw size={15} />
+            Вариант
+          </button>
+
+          <button
+            className={`btn ${aiKey ? 'btn-active' : ''}`}
+            onClick={() => setShowAiModal(true)}
+            title="Подключить внешний AI API (опционально)"
+            type="button"
+          >
+            <Settings size={15} />
+            AI API
+          </button>
+
+          <button
+            className="btn"
+            onClick={() => fileInputRef.current?.click()}
+            title="Открыть проект JSON"
+            type="button"
+          >
+            <Upload size={15} />
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json"
+            hidden
+            onChange={handleImportJson}
+          />
+        </div>
+
+        <div className="presets-row">
+          <span className="hint-text">Пресеты:</span>
+          {PRESETS.map((p) => (
+            <button
+              key={p}
+              className="preset-chip"
+              onClick={() => {
+                setPrompt(p);
+                handleGenerate(p, 0);
+              }}
+              type="button"
+            >
+              {p.split(' ').slice(0, 3).join(' ')}…
+            </button>
+          ))}
+        </div>
+        {aiError && <span className="hint-text" style={{ color: '#f87171' }}>{aiError}</span>}
+      </header>
+
+      {/* Main 3-Column Studio */}
+      <main className="workspace">
+        {/* Left Panel: Mode, Tools, Palette, Layers */}
+        <aside className="panel">
+          <div>
+            <div className="section-title">Режим редактирования</div>
+            <div className="mode-tabs">
+              <button
+                className={`btn ${editMode === 'rig' ? 'btn-active' : ''}`}
+                onClick={() => setEditMode('rig')}
+                type="button"
+              >
+                <Layers size={14} />
+                База
+              </button>
+              <button
+                className={`btn ${editMode === 'frame' ? 'btn-active' : ''}`}
+                onClick={() => setEditMode('frame')}
+                type="button"
+              >
+                <Film size={14} />
+                Кадр
+              </button>
+            </div>
+            <p className="hint-text" style={{ marginTop: 6 }}>
+              {editMode === 'rig'
+                ? 'Правки части тела автоматически обновляют все 4 анимации.'
+                : `Редактирование кадра #${selectedFrameIdx + 1} анимации «${ANIMATION_LABELS[activeAnim]}».`}
+            </p>
+          </div>
+
+          <div>
+            <div className="section-title">Инструменты</div>
+            <div className="tools-grid">
+              <button
+                className={`btn ${tool === 'pencil' ? 'btn-active' : ''}`}
+                onClick={() => setTool('pencil')}
+                title="Карандаш"
+                type="button"
+              >
+                <Pencil size={15} />
+              </button>
+              <button
+                className={`btn ${tool === 'eraser' ? 'btn-active' : ''}`}
+                onClick={() => setTool('eraser')}
+                title="Ластик (или ПКМ)"
+                type="button"
+              >
+                <Eraser size={15} />
+              </button>
+              <button
+                className={`btn ${tool === 'fill' ? 'btn-active' : ''}`}
+                onClick={() => setTool('fill')}
+                title="Заливка"
+                type="button"
+              >
+                <PaintBucket size={15} />
+              </button>
+              <button
+                className={`btn ${tool === 'picker' ? 'btn-active' : ''}`}
+                onClick={() => setTool('picker')}
+                title="Пипетка"
+                type="button"
+              >
+                <Pipette size={15} />
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="section-title" style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>Цвет</span>
+              <input
+                type="color"
+                value={color}
+                onChange={(e) => setColor(e.target.value)}
+                style={{ width: 28, height: 20, border: 'none', background: 'transparent', cursor: 'pointer' }}
+              />
+            </div>
+            {characterPalette.length > 0 && (
+              <>
+                <div className="hint-text" style={{ marginBottom: 4 }}>Палитра персонажа:</div>
+                <div className="palette-grid" style={{ marginBottom: 8 }}>
+                  {characterPalette.map((c) => (
+                    <button
+                      key={c}
+                      className={`swatch ${color.toLowerCase() === c ? 'selected' : ''}`}
+                      style={{ background: c }}
+                      onClick={() => setColor(c)}
+                      type="button"
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+            <div className="hint-text" style={{ marginBottom: 4 }}>Базовая палитра:</div>
+            <div className="palette-grid">
+              {RETRO_PALETTE.map((c) => (
+                <button
+                  key={c}
+                  className={`swatch ${color.toLowerCase() === c ? 'selected' : ''}`}
+                  style={{ background: c }}
+                  onClick={() => setColor(c)}
+                  type="button"
+                />
+              ))}
+            </div>
+          </div>
+
+          {editMode === 'rig' ? (
+            <div>
+              <div className="section-title">Слои (Части тела)</div>
+              <div className="layers-list">
+                {(['head', 'torso', 'cape', 'weapon', 'frontArm', 'backArm', 'leftLeg', 'rightLeg'] as PartName[]).map(
+                  (p) => (
+                    <button
+                      key={p}
+                      className={`layer-btn ${activePart === p ? 'selected' : ''}`}
+                      onClick={() => setActivePart(p)}
+                      type="button"
+                    >
+                      <span>{PART_LABELS[p]}</span>
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          ) : (
+            <button className="btn" onClick={handleRebuildAnimations} type="button">
+              <RefreshCw size={14} />
+              Пересобрать кадры из базы
+            </button>
+          )}
+        </aside>
+
+        {/* Center Panel: 24x24 Canvas */}
+        <section className="canvas-stage">
+          <div className="canvas-toolbar">
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                className="btn"
+                onClick={handleUndo}
+                disabled={historyIdx <= 0}
+                title="Отменить"
+                type="button"
+              >
+                <Undo2 size={15} />
+              </button>
+              <button
+                className="btn"
+                onClick={handleRedo}
+                disabled={historyIdx >= history.length - 1}
+                title="Повторить"
+                type="button"
+              >
+                <Redo2 size={15} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                className={`btn ${showGrid ? 'btn-active' : ''}`}
+                onClick={() => setShowGrid(!showGrid)}
+                type="button"
+              >
+                <Grid size={14} />
+                Сетка
+              </button>
+              <button
+                className={`btn ${mirrorX ? 'btn-active' : ''}`}
+                onClick={() => setMirrorX(!mirrorX)}
+                type="button"
+              >
+                Зеркало X
+              </button>
+              {editMode === 'frame' && (
+                <button
+                  className={`btn ${onionSkin ? 'btn-active' : ''}`}
+                  onClick={() => setOnionSkin(!onionSkin)}
+                  type="button"
+                >
+                  Шлейф
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="pixel-canvas-wrap">
+            <canvas
+              ref={mainCanvasRef}
+              width={CANVAS_PX}
+              height={CANVAS_PX}
+              className="pixel-canvas"
+              style={{ width: '100%', maxWidth: CANVAS_PX, aspectRatio: '1 / 1' }}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerUp}
+              onContextMenu={(e) => e.preventDefault()}
+            />
+          </div>
+
+          <span className="hint-text">
+            Холст 24×24 • Левая кнопка: рисовать • Правая кнопка: стирать
+          </span>
+        </section>
+
+        {/* Right Panel: Animation Preview & Export */}
+        <aside className="panel">
+          <div>
+            <div className="section-title">Предпросмотр анимации</div>
+            <div className="preview-box">
+              <canvas
+                ref={previewCanvasRef}
+                width={192}
+                height={192}
+                className="preview-canvas"
+              />
+
+              <div style={{ display: 'flex', gap: 6, width: '100%' }}>
+                <button
+                  className="btn btn-primary"
+                  style={{ flex: 1 }}
+                  onClick={() => setIsPlaying(!isPlaying)}
+                  type="button"
+                >
+                  {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+                  {isPlaying ? 'Пауза' : 'Играть'}
+                </button>
+                <select
+                  className="btn"
+                  value={previewBg}
+                  onChange={(e) => setPreviewBg(e.target.value as 'transparent' | 'dark' | 'grass')}
+                >
+                  <option value="dark">Тёмный фон</option>
+                  <option value="grass">Трава</option>
+                  <option value="transparent">Прозрачный</option>
+                </select>
+              </div>
+
+              <label className="field-label" style={{ width: '100%' }}>
+                <span>Скорость: {fps} FPS</span>
+                <input
+                  type="range"
+                  min={2}
+                  max={16}
+                  value={fps}
+                  onChange={(e) => setFps(Number(e.target.value))}
+                />
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <div className="section-title">Действие</div>
+            <div className="anim-tabs">
+              {(['idle', 'walk', 'attack', 'jump'] as AnimationType[]).map((anim) => (
+                <button
+                  key={anim}
+                  className={`btn ${activeAnim === anim ? 'btn-active' : ''}`}
+                  onClick={() => setActiveAnim(anim)}
+                  type="button"
+                >
+                  {ANIMATION_LABELS[anim]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="section-title">Кадры (нажмите для правки)</div>
+            <div className="frames-strip">
+              {animations[activeAnim].map((grid, idx) => (
+                <FrameThumb
+                  key={idx}
+                  grid={grid}
+                  label={`#${idx + 1}`}
+                  selected={selectedFrameIdx === idx}
+                  onClick={() => {
+                    setSelectedFrameIdx(idx);
+                    setIsPlaying(false);
+                    setEditMode('frame');
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="section-title">Экспорт</div>
+            <div className="export-stack">
+              <button
+                className="btn btn-success"
+                onClick={() =>
+                  exportAnimatedGif(
+                    animations[activeAnim],
+                    fps,
+                    8,
+                    previewBg === 'dark' ? '#0b0d14' : previewBg === 'grass' ? '#1e293b' : null,
+                    `character-${activeAnim}.gif`
+                  )
+                }
+                type="button"
+              >
+                <Download size={15} />
+                Скачать GIF ({ANIMATION_LABELS[activeAnim]})
+              </button>
+
+              <button
+                className="btn"
+                onClick={() => exportSpriteSheetPng(animations, 4, 'character-spritesheet.png')}
+                type="button"
+              >
+                <Download size={15} />
+                Sprite Sheet PNG (4×4)
+              </button>
+
+              <button
+                className="btn"
+                onClick={() =>
+                  exportSingleFramePng(
+                    animations[activeAnim][selectedFrameIdx],
+                    8,
+                    'character-frame.png'
+                  )
+                }
+                type="button"
+              >
+                <Download size={15} />
+                Текущий кадр PNG
+              </button>
+
+              <button
+                className="btn"
+                onClick={() =>
+                  exportJsonData({ prompt, parts, animations }, 'pixelforge-project.json')
+                }
+                type="button"
+              >
+                <Download size={15} />
+                Сохранить проект (.json)
+              </button>
+            </div>
+          </div>
+        </aside>
+      </main>
+
+      {/* Optional AI Settings Modal */}
+      {showAiModal && (
+        <div className="modal-backdrop" onClick={() => setShowAiModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ fontSize: 16 }}>Настройки AI API (опционально)</h3>
+            <p className="hint-text">
+              По умолчанию приложение работает автономно в браузере. Если указать ключ
+              OpenAI-совместимого API (OpenAI, Groq, OpenRouter, Ollama), сложные описания будут
+              обрабатываться через LLM. Ключ хранится только в оперативной памяти текущей вкладки.
+            </p>
+            <label className="field-label">
+              API Base URL
+              <input
+                className="prompt-input"
+                value={aiBaseUrl}
+                onChange={(e) => setAiBaseUrl(e.target.value)}
+              />
+            </label>
+            <label className="field-label">
+              Модель
+              <input
+                className="prompt-input"
+                value={aiModel}
+                onChange={(e) => setAiModel(e.target.value)}
+              />
+            </label>
+            <label className="field-label">
+              API Key (оставьте пустым для локального режима)
+              <input
+                className="prompt-input"
+                type="password"
+                value={aiKey}
+                onChange={(e) => setAiKey(e.target.value)}
+                placeholder="sk-..."
+              />
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button className="btn" onClick={() => setAiKey('')} type="button">
+                Сбросить ключ
+              </button>
+              <button className="btn btn-primary" onClick={() => setShowAiModal(false)} type="button">
+                Готово
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
