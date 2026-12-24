@@ -177,7 +177,7 @@ export function parseDescriptionToConfig(prompt: string, seedOffset = 0): Charac
 
   const hasCape = /плащ|манти|накид|cape|cloak/i.test(p) || archetype === 'mage';
   const hasTail = /хвост|демон|дьявол|кот|кошк|лис|tail|demon|cat/i.test(p);
-  const hasWings = /крыл|ангел|демон|wings|angel/i.test(p) && /крыл|ангел|wings|angel/i.test(p);
+  const hasWings = /крыл|ангел|wings|angel/i.test(p);
   const hasShield = /щит|shield/i.test(p);
 
   const defaultSkins: Record<CharacterConfig['species'], string> = {
@@ -246,7 +246,7 @@ export function parseDescriptionToConfig(prompt: string, seedOffset = 0): Charac
   };
 }
 
-/** High-detail 64x64 tall RPG character builder (inspired by realistic pixel sprites) */
+/** High-detail 64x64 tall RPG character builder */
 export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
   const S = 64;
   const parts = createEmptyParts(S);
@@ -290,16 +290,14 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
   if (cfg.hasTail) {
     const tailC = cfg.species === 'demon' ? skinEdge : hairSh;
     const tailHi = cfg.species === 'demon' ? skinSh : hair;
-    // S-curve tail looping behind left side and pointing down-right
     drawLine(parts.cape, S, 27, 34, 18, 30, tailC, 2);
     drawLine(parts.cape, S, 18, 30, 14, 38, tailHi, 2);
     drawLine(parts.cape, S, 14, 38, 22, 46, tailC, 2);
-    // Spade tip
-    fillRect(parts.cape, 21, 45, 4, 3, tailC);
-    setPx(parts.cape, 25, 47, tailHi);
+    fillRect(parts.cape, S, 21, 45, 4, 3, tailC);
+    setPx(parts.cape, S, 25, 47, tailHi);
   }
 
-  // --- 2. LEGS (athletic stance: left x=24..30, right x=33..39, y=35..59) ---
+  // --- 2. LEGS ---
   const pants = cfg.archetype === 'knight' ? priSh : '#1e293b';
   const pantsHi = shadeColor(pants, 0.2);
   const pantsSh = shadeColor(pants, -0.25);
@@ -322,7 +320,6 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
     drawSpan(parts.rightLeg, S, y, rx1, rx2, knee ? legSh : legBase, legHi, legSh, legEdge);
   }
 
-  // Boots (y=50..59)
   for (let y = 50; y <= 59; y++) {
     const cuff = y <= 52;
     const sole = y >= 57;
@@ -335,14 +332,13 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
     drawSpan(parts.rightLeg, S, y, rx1, rx2, leather, leatherHi, leatherSh, leatherEdge);
   }
 
-  // --- 3. TORSO (y=16..36, anatomical shoulders -> chest -> tapered waist -> belt) ---
+  // --- 3. TORSO ---
   const bareChest = cfg.species === 'demon' && cfg.archetype === 'warrior';
   const tBase = bareChest ? skin : primary;
   const tHi = bareChest ? skinHi : priHi;
   const tSh = bareChest ? skinSh : priSh;
   const tEdge = bareChest ? skinEdge : priEdge;
 
-  // Neck
   drawSpan(parts.torso, S, 15, 29, 34, skin, skinHi, skinSh, skinEdge);
   drawSpan(parts.torso, S, 16, 28, 35, skinSh, skin, skinSh, skinEdge);
 
@@ -360,56 +356,48 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
   }
 
   if (bareChest) {
-    // Muscular pectoral & ab shading
-    fillRect(parts.torso, 26, 20, 4, 2, skinHi);
-    fillRect(parts.torso, 33, 20, 4, 2, skin);
-    fillRect(parts.torso, 26, 22, 5, 1, skinSh);
-    fillRect(parts.torso, 32, 22, 5, 1, skinEdge);
-    setPx(parts.torso, 31, 24, skinSh);
-    setPx(parts.torso, 31, 26, skinSh);
-    setPx(parts.torso, 31, 28, skinSh);
+    fillRect(parts.torso, S, 26, 20, 4, 2, skinHi);
+    fillRect(parts.torso, S, 33, 20, 4, 2, skin);
+    fillRect(parts.torso, S, 26, 22, 5, 1, skinSh);
+    fillRect(parts.torso, S, 32, 22, 5, 1, skinEdge);
+    setPx(parts.torso, S, 31, 24, skinSh);
+    setPx(parts.torso, S, 31, 26, skinSh);
+    setPx(parts.torso, S, 31, 28, skinSh);
   }
 
-  // Belt (y=30..32) + metal buckle + side pouch
   for (let y = 30; y <= 32; y++) {
     drawSpan(parts.torso, S, y, 26, 37, leather, leatherHi, leatherSh, leatherEdge);
   }
-  fillRect(parts.torso, 30, 30, 4, 3, '#94a3b8');
-  fillRect(parts.torso, 31, 31, 2, 1, '#475569');
+  fillRect(parts.torso, S, 30, 30, 4, 3, '#94a3b8');
+  fillRect(parts.torso, S, 31, 31, 2, 1, '#475569');
 
-  // Archetype details
   if (cfg.archetype === 'rogue') {
-    // Crossed chest straps + side pouch (like Screenshot #1)
     drawLine(parts.torso, S, 25, 18, 36, 30, leatherHi, 2);
     drawLine(parts.torso, S, 37, 18, 26, 30, leather, 2);
-    // Belt pouch on left hip
     for (let y = 32; y <= 37; y++) {
       drawSpan(parts.torso, S, y, 23, 27, leather, leatherHi, leatherSh, leatherEdge);
     }
-    setPx(parts.torso, 25, 34, '#94a3b8');
+    setPx(parts.torso, S, 25, 34, '#94a3b8');
   } else if (cfg.archetype === 'knight') {
-    // Pauldrons + breastplate highlight
     for (let y = 17; y <= 21; y++) {
       drawSpan(parts.torso, S, y, 22, 26, priHi, '#ffffff', primary, priEdge);
       drawSpan(parts.torso, S, y, 37, 41, priHi, priHi, priSh, priEdge);
     }
-    fillRect(parts.torso, 30, 20, 3, 7, secondary);
+    fillRect(parts.torso, S, 30, 20, 3, 7, secondary);
   } else if (cfg.archetype === 'mage') {
-    // Long robe skirt + gold trim
     for (let y = 33; y <= 49; y++) {
       const flare = Math.floor((y - 33) * 0.2);
       drawSpan(parts.torso, S, y, 25 - flare, 38 + flare, primary, priHi, priSh, priEdge);
-      setPx(parts.torso, 31, y, '#f59e0b');
-      setPx(parts.torso, 32, y, '#d97706');
+      setPx(parts.torso, S, 31, y, '#f59e0b');
+      setPx(parts.torso, S, 32, y, '#d97706');
     }
   } else if (cfg.archetype === 'warrior') {
-    // Loincloth / skirt over belt
     for (let y = 33; y <= 39; y++) {
       drawSpan(parts.torso, S, y, 28, 35, '#e2e8f0', '#ffffff', '#94a3b8', '#334155');
     }
   }
 
-  // --- 4. ARMS (natural A-pose with cuffed bracers and pixel fingers) ---
+  // --- 4. ARMS ---
   const armBase = bareChest ? skin : primary;
   const armHi = bareChest ? skinHi : priHi;
   const armSh = bareChest ? skinSh : priSh;
@@ -425,24 +413,22 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
     const cSh = isHand ? skinSh : isGlove ? leatherSh : armSh;
     const cEdge = isHand ? skinEdge : isGlove ? leatherEdge : armEdge;
 
-    // Front (left) arm
     const fx1 = 22 - offset - (y === 26 || y === 27 ? 1 : 0);
     const fx2 = fx1 + (isHand ? 2 : isGlove ? 4 : 3);
     if (y < 36) {
       drawSpan(parts.frontArm, S, y, fx1, fx2, cBase, cHi, cSh, cEdge);
     } else {
-      setPx(parts.frontArm, fx1, y, skinHi);
-      setPx(parts.frontArm, fx1 + 2, y, skin);
+      setPx(parts.frontArm, S, fx1, y, skinHi);
+      setPx(parts.frontArm, S, fx1 + 2, y, skin);
     }
 
-    // Back (right) arm
     const bx2 = 41 + offset + (y === 26 || y === 27 ? 1 : 0);
     const bx1 = bx2 - (isHand ? 2 : isGlove ? 4 : 3);
     if (y < 36) {
       drawSpan(parts.backArm, S, y, bx1, bx2, cBase, cHi, cSh, cEdge);
     } else {
-      setPx(parts.backArm, bx1, y, skin);
-      setPx(parts.backArm, bx2, y, skinSh);
+      setPx(parts.backArm, S, bx1, y, skin);
+      setPx(parts.backArm, S, bx2, y, skinSh);
     }
   }
 
@@ -456,44 +442,38 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
     }
   }
 
-  // --- 5. HEAD (y=5..16, x=27..36) ---
+  // --- 5. HEAD ---
   for (let y = 7; y <= 15; y++) {
     const x1 = y === 7 || y === 15 ? 29 : 28;
     const x2 = y === 7 || y === 15 ? 34 : 35;
     drawSpan(parts.head, S, y, x1, x2, skin, skinHi, skinSh, skinEdge);
   }
-  // Brow shadow + eyes
-  fillRect(parts.head, 29, 9, 6, 1, skinSh);
-  setPx(parts.head, 29, 11, '#ffffff');
-  setPx(parts.head, 30, 11, eyes);
-  setPx(parts.head, 33, 11, '#ffffff');
-  setPx(parts.head, 34, 11, eyes);
+  fillRect(parts.head, S, 29, 9, 6, 1, skinSh);
+  setPx(parts.head, S, 29, 11, '#ffffff');
+  setPx(parts.head, S, 30, 11, eyes);
+  setPx(parts.head, S, 33, 11, '#ffffff');
+  setPx(parts.head, S, 34, 11, eyes);
 
   if (cfg.species === 'goblin' || cfg.species === 'demon') {
-    // Pointed ears
-    fillRect(parts.head, 25, 10, 3, 2, skinEdge);
-    setPx(parts.head, 26, 10, skin);
-    fillRect(parts.head, 36, 10, 3, 2, skinEdge);
-    setPx(parts.head, 37, 10, skinHi);
+    fillRect(parts.head, S, 25, 10, 3, 2, skinEdge);
+    setPx(parts.head, S, 26, 10, skin);
+    fillRect(parts.head, S, 36, 10, 3, 2, skinEdge);
+    setPx(parts.head, S, 37, 10, skinHi);
   } else if (cfg.species === 'cat') {
-    fillRect(parts.head, 27, 4, 3, 3, skinEdge);
-    setPx(parts.head, 28, 5, skinHi);
-    fillRect(parts.head, 34, 4, 3, 3, skinEdge);
-    setPx(parts.head, 35, 5, skinHi);
+    fillRect(parts.head, S, 27, 4, 3, 3, skinEdge);
+    setPx(parts.head, S, 28, 5, skinHi);
+    fillRect(parts.head, S, 34, 4, 3, 3, skinEdge);
+    setPx(parts.head, S, 35, 5, skinHi);
   }
 
-  // Headgear
   if (cfg.headgear === 'hood') {
-    // Deep pointed cowl + thick wrapped neck scarf (like Screenshot #1!)
     for (let y = 4; y <= 12; y++) {
       const w = y < 7 ? y - 2 : 5;
       drawSpan(parts.head, S, y, 31 - w, 32 + w, primary, priHi, priSh, priEdge);
     }
-    // Shadowed face opening inside hood
-    fillRect(parts.head, 29, 9, 6, 5, skinSh);
-    fillRect(parts.head, 30, 10, 4, 2, skinHi);
-    fillRect(parts.head, 29, 8, 6, 1, priEdge);
-    // Draped scarf collar
+    fillRect(parts.head, S, 29, 9, 6, 5, skinSh);
+    fillRect(parts.head, S, 30, 10, 4, 2, skinHi);
+    fillRect(parts.head, S, 29, 8, 6, 1, priEdge);
     for (let y = 13; y <= 18; y++) {
       const w = y <= 16 ? 7 : 5;
       drawSpan(parts.head, S, y, 31 - w, 32 + w, priSh, primary, priEdge, outline);
@@ -504,11 +484,9 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
       const x2 = y <= 6 ? 35 : 36;
       drawSpan(parts.head, S, y, x1, x2, hair, hairHi, hairSh, hairEdge);
     }
-    // Visor slit
-    fillRect(parts.head, 29, 10, 6, 2, '#0f172a');
-    setPx(parts.head, 30, 11, eyes);
-    setPx(parts.head, 33, 11, eyes);
-    // Plume crest
+    fillRect(parts.head, S, 29, 10, 6, 2, '#0f172a');
+    setPx(parts.head, S, 30, 11, eyes);
+    setPx(parts.head, S, 33, 11, eyes);
     for (let y = 2; y <= 5; y++) {
       drawSpan(parts.head, S, y, 28, 33, secondary, '#fde68a', leather, outline);
     }
@@ -519,18 +497,15 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
       drawSpan(parts.head, S, y, 27 + (5 - y), 36 - (5 - y), primary, priHi, priSh, priEdge);
     }
   } else if (cfg.headgear === 'horns' || cfg.species === 'demon') {
-    // Messy dark hair + curved horns (like Screenshot #2!)
     for (let y = 5; y <= 8; y++) {
       drawSpan(parts.head, S, y, 27, 36, hair, hairHi, hairSh, hairEdge);
     }
-    setPx(parts.head, 29, 9, hairEdge);
-    setPx(parts.head, 32, 9, hairEdge);
-    // Left curved horn
+    setPx(parts.head, S, 29, 9, hairEdge);
+    setPx(parts.head, S, 32, 9, hairEdge);
     drawLine(parts.head, S, 28, 6, 25, 2, '#78350f', 2);
-    setPx(parts.head, 26, 1, '#451a03');
-    // Right curved horn
+    setPx(parts.head, S, 26, 1, '#451a03');
     drawLine(parts.head, S, 35, 6, 38, 2, '#b45309', 2);
-    setPx(parts.head, 37, 1, '#451a03');
+    setPx(parts.head, S, 37, 1, '#451a03');
   } else if (cfg.headgear === 'hair_short' || cfg.headgear === 'hair_long') {
     for (let y = 5; y <= 8; y++) {
       drawSpan(parts.head, S, y, 27, 36, hair, hairHi, hairSh, hairEdge);
@@ -542,20 +517,20 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
       }
     }
   } else if (cfg.headgear === 'crown') {
-    fillRect(parts.head, 28, 5, 8, 2, '#f59e0b');
-    fillRect(parts.head, 28, 3, 2, 2, '#fbbf24');
-    fillRect(parts.head, 31, 3, 2, 2, '#fbbf24');
-    fillRect(parts.head, 34, 3, 2, 2, '#fbbf24');
+    fillRect(parts.head, S, 28, 5, 8, 2, '#f59e0b');
+    fillRect(parts.head, S, 28, 3, 2, 2, '#fbbf24');
+    fillRect(parts.head, S, 31, 3, 2, 2, '#fbbf24');
+    fillRect(parts.head, S, 34, 3, 2, 2, '#fbbf24');
   } else if (cfg.headgear === 'visor') {
-    fillRect(parts.head, 28, 9, 8, 3, '#0f172a');
-    fillRect(parts.head, 29, 10, 6, 1, eyes);
+    fillRect(parts.head, S, 28, 9, 8, 3, '#0f172a');
+    fillRect(parts.head, S, 29, 10, 6, 1, eyes);
   } else if (cfg.headgear === 'mohawk') {
     for (let y = 2; y <= 6; y++) {
       drawSpan(parts.head, S, y, 30, 33, hair, hairHi, hairSh, hairEdge);
     }
   }
 
-  // --- 6. WEAPON (anchored near right hand x=43, y=34) ---
+  // --- 6. WEAPON ---
   if (cfg.weapon === 'sword') {
     drawLine(parts.weapon, S, 41, 36, 45, 32, leatherEdge, 2);
     drawLine(parts.weapon, S, 41, 30, 47, 36, secondary, 2);
@@ -582,11 +557,10 @@ export function buildRpg64Character(cfg: CharacterConfig): CharacterParts {
     drawLine(parts.weapon, S, 50, 26, 50, 40, leather, 2);
     drawLine(parts.weapon, S, 50, 40, 44, 48, leatherHi, 2);
   } else if (cfg.weapon === 'blaster') {
-    fillRect(parts.weapon, 42, 32, 12, 4, '#334155');
-    fillRect(parts.weapon, 43, 32, 9, 2, '#64748b');
-    fillRect(parts.weapon, 52, 32, 3, 2, weapon);
+    fillRect(parts.weapon, S, 42, 32, 12, 4, '#334155');
+    fillRect(parts.weapon, S, 43, 32, 9, 2, '#64748b');
+    fillRect(parts.weapon, S, 52, 32, 3, 2, weapon);
   } else if (cfg.weapon === 'whip') {
-    // Coiled dark whip like Screenshot #2
     drawLine(parts.weapon, S, 42, 35, 48, 38, leatherHi, 2);
     drawLine(parts.weapon, S, 48, 38, 52, 46, outline, 1);
     drawLine(parts.weapon, S, 52, 46, 44, 52, outline, 1);
@@ -772,7 +746,6 @@ export function imageToCharacterParts(
   const imgData = ctx.getImageData(0, 0, workW, workH);
   const d = imgData.data;
 
-  // Check if corners are opaque -> flood-fill remove background from borders
   const corners = [
     0,
     (workW - 1) * 4,
@@ -819,7 +792,6 @@ export function imageToCharacterParts(
     }
   }
 
-  // Tight crop bounding box
   let minX = workW;
   let minY = workH;
   let maxX = -1;
@@ -863,7 +835,6 @@ export function imageToCharacterParts(
     flat = quantizePixelGrid(flat, maxColors);
   }
 
-  // Auto-segment into anatomical zones so imported art animates cleanly!
   const parts = createEmptyParts(targetSize);
   const headEnd = offY + Math.round(drawH * 0.28);
   const legsStart = offY + Math.round(drawH * 0.62);
@@ -888,7 +859,6 @@ export function imageToCharacterParts(
     }
   }
 
-  // Ensure hex color strings are normalized
   for (const key of PART_ORDER) {
     parts[key] = parts[key].map((c) => {
       if (!c) return null;
@@ -957,9 +927,10 @@ export async function generateImageWithAIHorde(
 
     if (status.done && status.generations?.[0]?.img) {
       const raw = status.generations[0].img;
-      const src = raw.startsWith('http') || raw.startsWith('data:')
-        ? raw
-        : `data:image/webp;base64,${raw}`;
+      const src =
+        raw.startsWith('http') || raw.startsWith('data:')
+          ? raw
+          : `data:image/webp;base64,${raw}`;
 
       return await new Promise<HTMLImageElement>((resolve, reject) => {
         const img = new Image();
