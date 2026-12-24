@@ -172,15 +172,6 @@ export function App() {
   const [viewsAnims, setViewsAnims] = useState<ViewAnimationsMap>(initialViewsAnims);
   const [viewsSkels, setViewsSkels] = useState<ViewSkeletonMap>(initialViewsSkels);
 
-  const parts = viewsParts[view];
-  const animations = viewsAnims[view];
-  const activeSkel = viewsSkels[view];
-  const frameCount = animations[activeAnim].length;
-
-  const gridSize = getGridSize(parts.head);
-  const cellPx = Math.max(4, Math.floor(512 / gridSize));
-  const canvasPx = gridSize * cellPx;
-
   const [history, setHistory] = useState<HistorySnapshot[]>([
     {
       viewsParts: initialViewsParts,
@@ -205,6 +196,15 @@ export function App() {
   const [isPlaying, setIsPlaying] = useState(true);
   const [fps, setFps] = useState(8);
   const [previewBg, setPreviewBg] = useState<'transparent' | 'dark' | 'grass'>('dark');
+
+  const parts = viewsParts[view];
+  const animations = viewsAnims[view];
+  const activeSkel = viewsSkels[view];
+  const frameCount = animations[activeAnim].length;
+
+  const gridSize = getGridSize(parts.head);
+  const cellPx = Math.max(4, Math.floor(512 / gridSize));
+  const canvasPx = gridSize * cellPx;
 
   const [showAiModal, setShowAiModal] = useState(false);
   const [imageApiKey, setImageApiKey] = useState('');
