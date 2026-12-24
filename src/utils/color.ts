@@ -60,7 +60,6 @@ export function matchColorInText(text: string, targetOffset?: number): string | 
       let score = idx;
       if (targetOffset !== undefined) {
         const diff = targetOffset - idx;
-        // Prefer color words immediately preceding the noun
         score = diff >= 0 ? diff : Math.abs(diff) * 2.2;
       }
       if (score < bestScore) {
@@ -68,7 +67,7 @@ export function matchColorInText(text: string, targetOffset?: number): string | 
         let finalHex = hex;
         const prefix = text.slice(Math.max(0, idx - 8), idx);
         if (/темн|тёмн|dark/i.test(prefix)) finalHex = shadeColor(hex, -0.25);
-        else if (/светл|ярк|неон|light|bright/i.test(prefix)) finalHex = shadeColor(hex, 0.2);
+        else if (/светл|ярк|неон|light|bright|neon/i.test(prefix)) finalHex = shadeColor(hex, 0.2);
         bestHex = finalHex;
       }
     }
@@ -83,8 +82,7 @@ export function quantizePixelGrid(grid: (string | null)[], maxColors: number): (
   for (const c of grid) {
     if (!c) continue;
     const [r, g, b] = hexToRgb(c);
-    // Bucket into 5-bit per channel for crisp palette clustering
-    const bucket = rgbToHex((r >> 3) << 3, (g >> 3) << 3, (b >> 3) << 3);
+    const bucket = rgbToHex((r >> 2) << 2, (g >> 2) << 2, (b >> 2) << 2);
     counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
   }
 
@@ -92,12 +90,13 @@ export function quantizePixelGrid(grid: (string | null)[], maxColors: number): (
     .sort((a, b) => b[1] - a[1])
     .map(([hex]) => hexToRgb(hex));
 
+  const minDiff = maxColors >= 32 ? 16 : 24;
   const palette: [number, number, number][] = [];
   for (const rgb of sorted) {
     if (palette.length >= maxColors) break;
     const tooClose = palette.some(
       (p) =>
-        Math.abs(p[0] - rgb[0]) + Math.abs(p[1] - rgb[1]) + Math.abs(p[2] - rgb[2]) < 28
+        Math.abs(p[0] - rgb[0]) + Math.abs(p[1] - rgb[1]) + Math.abs(p[2] - rgb[2]) < minDiff
     );
     if (!tooClose) palette.push(rgb);
   }
