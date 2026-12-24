@@ -1,6 +1,14 @@
-export const GRID_SIZE = 24;
+export type GridSize = 24 | 64;
 
+export type GenerationFormat = 'rpg64' | 'retro24' | 'image' | 'ai_horde';
+
+/** Flat array of length size*size: null = transparent, string = hex (#rrggbb) */
 export type PixelGrid = (string | null)[];
+
+export function getGridSize(grid: PixelGrid): number {
+  const s = Math.round(Math.sqrt(grid.length));
+  return s > 0 ? s : 24;
+}
 
 export type PartName =
   | 'cape'
@@ -26,7 +34,7 @@ export const PART_ORDER: PartName[] = [
 export const PART_LABELS: Record<PartName, string> = {
   head: 'Голова',
   torso: 'Торс',
-  cape: 'Плащ / Крылья',
+  cape: 'Плащ / Хвост / Крылья',
   weapon: 'Оружие',
   frontArm: 'Передняя рука',
   backArm: 'Задняя рука',
@@ -52,7 +60,7 @@ export type ToolType = 'pencil' | 'eraser' | 'fill' | 'picker';
 export type EditMode = 'rig' | 'frame';
 
 export interface CharacterConfig {
-  species: 'human' | 'goblin' | 'skeleton' | 'robot' | 'cat';
+  species: 'human' | 'goblin' | 'skeleton' | 'robot' | 'cat' | 'demon';
   archetype: 'knight' | 'mage' | 'rogue' | 'warrior' | 'casual';
   headgear:
     | 'none'
@@ -65,8 +73,9 @@ export interface CharacterConfig {
     | 'crown'
     | 'horns'
     | 'visor';
-  weapon: 'none' | 'sword' | 'staff' | 'axe' | 'dagger' | 'bow' | 'blaster';
+  weapon: 'none' | 'sword' | 'staff' | 'axe' | 'dagger' | 'bow' | 'blaster' | 'whip';
   hasCape: boolean;
+  hasTail: boolean;
   hasWings: boolean;
   hasShield: boolean;
   colors: {
