@@ -37,7 +37,7 @@ export function exportAnimatedGif(
   filename = 'character-animation.gif'
 ): void {
   const gridSize = getGridSize(frames[0] ?? []);
-  const scale = gridSize >= 64 ? 4 : 8;
+  const scale = gridSize >= 128 ? 2 : gridSize >= 96 ? 3 : gridSize >= 64 ? 4 : 8;
   const size = gridSize * scale;
 
   const canvas = document.createElement('canvas');
@@ -112,7 +112,7 @@ export function exportSingleFramePng(
   filename = 'character.png'
 ): void {
   const gridSize = getGridSize(grid);
-  const scale = gridSize >= 64 ? 4 : 8;
+  const scale = gridSize >= 128 ? 2 : gridSize >= 96 ? 3 : gridSize >= 64 ? 4 : 8;
   const size = gridSize * scale;
   const canvas = document.createElement('canvas');
   canvas.width = size;
