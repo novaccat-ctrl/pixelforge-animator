@@ -69,9 +69,35 @@ export type AnimationMap = Record<AnimationType, PixelGrid[]>;
 
 export type ViewAnimationsMap = Record<ViewAngle, AnimationMap>;
 
+export type JointId =
+  | 'pelvis'
+  | 'chest'
+  | 'head'
+  | 'lShoulder'
+  | 'lElbow'
+  | 'lHand'
+  | 'rShoulder'
+  | 'rElbow'
+  | 'rHand'
+  | 'lHip'
+  | 'lKnee'
+  | 'lFoot'
+  | 'rHip'
+  | 'rKnee'
+  | 'rFoot';
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export type SkeletonPose = Record<JointId, Point2D>;
+
+export type ViewSkeletonMap = Record<ViewAngle, SkeletonPose | null>;
+
 export type ToolType = 'pencil' | 'eraser' | 'fill' | 'picker';
 
-export type EditMode = 'rig' | 'frame';
+export type EditMode = 'rig' | 'skeleton' | 'frame';
 
 export interface CharacterConfig {
   species: 'human' | 'goblin' | 'skeleton' | 'robot' | 'cat' | 'demon';
