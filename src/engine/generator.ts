@@ -73,7 +73,7 @@ export function parseDescriptionToConfig(prompt: string, seedOffset = 0): Charac
   const p = prompt.toLowerCase().trim();
   const h = hashPrompt(p || 'hero', seedOffset);
 
-  const pick = <T,>(arr: T[], shift = 0): T => arr[(h >> shift) % arr.length];
+  const pick = <T,>(arr: T[], shift = 0): T => arr[(h >>> shift) % arr.length];
 
   let species: CharacterConfig['species'] = 'human';
   if (/гоблин|орк|тролль|goblin|orc/i.test(p)) species = 'goblin';
