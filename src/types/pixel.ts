@@ -1,13 +1,23 @@
-export type GridSize = 24 | 64;
+export type GridSize = 24 | 64 | 96 | 128;
 
 export type GenerationFormat = 'rpg64' | 'retro24' | 'image' | 'ai_horde';
 
-/** Flat array of length size*size: null = transparent, string = hex (#rrggbb) */
+export type ViewAngle = 'front' | 'right' | 'left' | 'back';
+
+export const VIEW_ORDER: ViewAngle[] = ['front', 'right', 'left', 'back'];
+
+export const VIEW_LABELS: Record<ViewAngle, string> = {
+  front: 'Спереди',
+  right: 'Профиль →',
+  left: 'Профиль ←',
+  back: 'Спина',
+};
+
 export type PixelGrid = (string | null)[];
 
 export function getGridSize(grid: PixelGrid): number {
   const s = Math.round(Math.sqrt(grid.length));
-  return s > 0 ? s : 24;
+  return s > 0 ? s : 64;
 }
 
 export type PartName =
@@ -44,6 +54,8 @@ export const PART_LABELS: Record<PartName, string> = {
 
 export type CharacterParts = Record<PartName, PixelGrid>;
 
+export type ViewPartsMap = Record<ViewAngle, CharacterParts>;
+
 export type AnimationType = 'idle' | 'walk' | 'attack' | 'jump';
 
 export const ANIMATION_LABELS: Record<AnimationType, string> = {
@@ -54,6 +66,8 @@ export const ANIMATION_LABELS: Record<AnimationType, string> = {
 };
 
 export type AnimationMap = Record<AnimationType, PixelGrid[]>;
+
+export type ViewAnimationsMap = Record<ViewAngle, AnimationMap>;
 
 export type ToolType = 'pencil' | 'eraser' | 'fill' | 'picker';
 
