@@ -22,7 +22,6 @@ import {
 } from 'lucide-react';
 import {
   ANIMATION_LABELS,
-  AnimationMap,
   AnimationType,
   CharacterParts,
   EditMode,
