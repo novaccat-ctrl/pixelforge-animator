@@ -1,5 +1,4 @@
 import {
-  AnimationMap,
   CharacterParts,
   PART_ORDER,
   PartName,
