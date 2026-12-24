@@ -1,5 +1,5 @@
 import { GIFEncoder, applyPalette, quantize } from 'gifenc';
-import { AnimationMap, AnimationType, GRID_SIZE, PixelGrid } from '../types/pixel';
+import { AnimationMap, AnimationType, PixelGrid, getGridSize } from '../types/pixel';
 
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -19,9 +19,10 @@ export function drawGridToContext(
   offsetY: number,
   scale: number
 ): void {
-  for (let y = 0; y < GRID_SIZE; y++) {
-    for (let x = 0; x < GRID_SIZE; x++) {
-      const color = grid[y * GRID_SIZE + x];
+  const gridSize = getGridSize(grid);
+  for (let y = 0; y < gridSize; y++) {
+    for (let x = 0; x < gridSize; x++) {
+      const color = grid[y * gridSize + x];
       if (!color) continue;
       ctx.fillStyle = color;
       ctx.fillRect(offsetX + x * scale, offsetY + y * scale, scale, scale);
@@ -32,11 +33,13 @@ export function drawGridToContext(
 export function exportAnimatedGif(
   frames: PixelGrid[],
   fps: number,
-  scale = 8,
   bgColor: string | null = null,
   filename = 'character-animation.gif'
 ): void {
-  const size = GRID_SIZE * scale;
+  const gridSize = getGridSize(frames[0] ?? []);
+  const scale = gridSize >= 64 ? 4 : 8;
+  const size = gridSize * scale;
+
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -77,13 +80,14 @@ export function exportAnimatedGif(
 
 export function exportSpriteSheetPng(
   animations: AnimationMap,
-  scale = 4,
   filename = 'spritesheet.png'
 ): void {
   const order: AnimationType[] = ['idle', 'walk', 'attack', 'jump'];
+  const gridSize = getGridSize(animations.idle[0] ?? []);
+  const scale = gridSize >= 64 ? 2 : 4;
   const cols = 4;
   const rows = order.length;
-  const cellSize = GRID_SIZE * scale;
+  const cellSize = gridSize * scale;
 
   const canvas = document.createElement('canvas');
   canvas.width = cols * cellSize;
@@ -105,10 +109,11 @@ export function exportSpriteSheetPng(
 
 export function exportSingleFramePng(
   grid: PixelGrid,
-  scale = 8,
   filename = 'character.png'
 ): void {
-  const size = GRID_SIZE * scale;
+  const gridSize = getGridSize(grid);
+  const scale = gridSize >= 64 ? 4 : 8;
+  const size = gridSize * scale;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
