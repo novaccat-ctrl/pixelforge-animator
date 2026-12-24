@@ -85,12 +85,11 @@ function drawSlashArc(grid: PixelGrid, size: number, bright: boolean): void {
     return;
   }
 
-  // Smooth high-res curved slash arc for 64x64
   for (let i = 0; i <= 26; i++) {
     const t = i / 26;
-    const angle = -Math.PI * 0.38 + t * Math.PI * 0.78;
-    const cx = Math.round(44 + Math.cos(angle) * 16);
-    const cy = Math.round(33 + Math.sin(angle) * 16);
+    const angle = -Math.PI * 0.36 + t * Math.PI * 0.74;
+    const cx = Math.round(size * 0.72 + Math.cos(angle) * (size * 0.22));
+    const cy = Math.round(size * 0.5 + Math.sin(angle) * (size * 0.24));
     const col = i > 4 && i < 22 ? core : glow;
     for (let dy = 0; dy <= 1; dy++) {
       for (let dx = 0; dx <= 1; dx++) {
@@ -104,8 +103,95 @@ function drawSlashArc(grid: PixelGrid, size: number, bright: boolean): void {
   }
 }
 
+function generateFlatSpriteAnimations(parts: CharacterParts, size: number): AnimationMap {
+  const k = size >= 64 ? 2 : 1;
+
+  // 1. Idle: smooth breathing overlap (downward into torso/hips -> zero gaps!)
+  const idle: PixelGrid[] = [
+    flattenParts(parts, {}),
+    flattenParts(parts, { head: { dy: k }, torso: { dy: 1 } }),
+    flattenParts(parts, { head: { dy: k }, torso: { dy: k } }),
+    flattenParts(parts, { head: { dy: 1 }, torso: { dy: 1 } }),
+  ];
+
+  // 2. Walk: alternating leg lifts UP into torso overlap + gentle body bounce
+  const walk: PixelGrid[] = [
+    flattenParts(parts, { leftLeg: { dy: -k }, head: { dy: 1 }, torso: { dy: 1 } }),
+    flattenParts(parts, {
+      head: { dy: -1 },
+      torso: { dy: -1 },
+      leftLeg: { dy: -1 },
+      rightLeg: { dy: -1 },
+    }),
+    flattenParts(parts, { rightLeg: { dy: -k }, head: { dy: 1 }, torso: { dy: 1 } }),
+    flattenParts(parts, {
+      head: { dy: -1 },
+      torso: { dy: -1 },
+      leftLeg: { dy: -1 },
+      rightLeg: { dy: -1 },
+    }),
+  ];
+
+  // 3. Attack: unified windup -> punchy forward lunge + clean outer slash
+  const strike = flattenParts(parts, {
+    head: { dx: 2 * k, dy: 1 },
+    torso: { dx: 2 * k, dy: 1 },
+    leftLeg: { dx: k },
+    rightLeg: { dx: 2 * k },
+  });
+  drawSlashArc(strike, size, true);
+
+  const follow = flattenParts(parts, {
+    head: { dx: k },
+    torso: { dx: k },
+    leftLeg: { dx: k },
+    rightLeg: { dx: k },
+  });
+  drawSlashArc(follow, size, false);
+
+  const attack: PixelGrid[] = [
+    flattenParts(parts, {
+      head: { dx: -k },
+      torso: { dx: -k },
+      leftLeg: { dx: -k },
+      rightLeg: { dx: -k },
+    }),
+    strike,
+    follow,
+    flattenParts(parts, {}),
+  ];
+
+  // 4. Jump: crouch -> rise -> apex -> land
+  const jump: PixelGrid[] = [
+    flattenParts(parts, { head: { dy: k }, torso: { dy: k } }),
+    flattenParts(parts, {
+      head: { dy: -k },
+      torso: { dy: -k },
+      leftLeg: { dy: -2 * k },
+      rightLeg: { dy: -2 * k },
+    }),
+    flattenParts(parts, {
+      head: { dy: -2 * k },
+      torso: { dy: -2 * k },
+      leftLeg: { dy: -3 * k },
+      rightLeg: { dy: -3 * k },
+    }),
+    flattenParts(parts, { head: { dy: k }, torso: { dy: k } }),
+  ];
+
+  return { idle, walk, attack, jump };
+}
+
 export function generateAnimations(parts: CharacterParts): AnimationMap {
   const size = getGridSize(parts.head);
+
+  // Imported images leave frontArm & backArm empty -> use tear-free sprite animation
+  const isFlatSprite =
+    parts.frontArm.every((c) => !c) && parts.backArm.every((c) => !c);
+  if (isFlatSprite) {
+    return generateFlatSpriteAnimations(parts, size);
+  }
+
   const k = size >= 64 ? 2 : 1;
   const pivotX = size >= 64 ? 43 : 16;
   const pivotY = size >= 64 ? 34 : 15;
