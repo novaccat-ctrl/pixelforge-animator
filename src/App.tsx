@@ -3,6 +3,7 @@ import {
   Download,
   Eraser,
   Film,
+  FlipHorizontal,
   Grid,
   Image as ImageIcon,
   Layers,
@@ -32,17 +33,23 @@ import {
   PartName,
   PixelGrid,
   ToolType,
+  VIEW_LABELS,
+  VIEW_ORDER,
+  ViewAnimationsMap,
+  ViewAngle,
+  ViewPartsMap,
   getGridSize,
 } from './types/pixel';
 import { RETRO_PALETTE } from './utils/color';
 import {
-  buildRpg64Character,
-  buildRetro24Character,
+  buildCharacterByConfig,
   cloneParts,
-  generateCharacterByPrompt,
+  generateAllViewsByPrompt,
   generateConfigWithAI,
   generateImageWithAIHorde,
+  generateImageWithPollinations,
   imageToCharacterParts,
+  mirrorPartsX,
 } from './engine/generator';
 import { flattenParts, generateAnimations } from './engine/animator';
 import {
@@ -61,11 +68,27 @@ const PRESETS = [
   'Зеленый гоблин воин с топором и щитом',
 ];
 
-const CANVAS_PX = 512;
-
 interface HistorySnapshot {
-  parts: CharacterParts;
-  animations: AnimationMap;
+  viewsParts: ViewPartsMap;
+  viewsAnims: ViewAnimationsMap;
+}
+
+function buildAllViewAnimations(viewsParts: ViewPartsMap): ViewAnimationsMap {
+  return {
+    front: generateAnimations(viewsParts.front, 'front'),
+    right: generateAnimations(viewsParts.right, 'right'),
+    left: generateAnimations(viewsParts.left, 'left'),
+    back: generateAnimations(viewsParts.back, 'back'),
+  };
+}
+
+function cloneViewParts(vp: ViewPartsMap): ViewPartsMap {
+  return {
+    front: cloneParts(vp.front),
+    right: cloneParts(vp.right),
+    left: cloneParts(vp.left),
+    back: cloneParts(vp.back),
+  };
 }
 
 function FrameThumb({
@@ -109,30 +132,36 @@ function FrameThumb({
 
 export function App() {
   const [format, setFormat] = useState<GenerationFormat>('rpg64');
-  const [targetRes, setTargetRes] = useState<GridSize>(64);
+  const [view, setView] = useState<ViewAngle>('front');
+  const [targetRes, setTargetRes] = useState<GridSize>(96);
   const [prompt, setPrompt] = useState(PRESETS[0]);
   const [seedOffset, setSeedOffset] = useState(0);
 
-  // Image-to-pixel settings
   const [bgTolerance, setBgTolerance] = useState(36);
-  const [maxColors, setMaxColors] = useState(24);
-  const lastUploadedImgRef = useRef<HTMLImageElement | null>(null);
+  const [maxColors, setMaxColors] = useState(48);
+  const uploadedPerViewRef = useRef<Partial<Record<ViewAngle, HTMLImageElement>>>({});
 
-  const initialParts = useMemo(() => generateCharacterByPrompt(PRESETS[0], 0, 64), []);
-  const initialAnims = useMemo(() => generateAnimations(initialParts), [initialParts]);
+  const initialViewsParts = useMemo(() => generateAllViewsByPrompt(PRESETS[0], 0, 64), []);
+  const initialViewsAnims = useMemo(
+    () => buildAllViewAnimations(initialViewsParts),
+    [initialViewsParts]
+  );
 
-  const [parts, setParts] = useState<CharacterParts>(initialParts);
-  const [animations, setAnimations] = useState<AnimationMap>(initialAnims);
+  const [viewsParts, setViewsParts] = useState<ViewPartsMap>(initialViewsParts);
+  const [viewsAnims, setViewsAnims] = useState<ViewAnimationsMap>(initialViewsAnims);
+
+  const parts = viewsParts[view];
+  const animations = viewsAnims[view];
 
   const gridSize = getGridSize(parts.head);
-  const cellPx = CANVAS_PX / gridSize;
+  const cellPx = Math.max(4, Math.floor(512 / gridSize));
+  const canvasPx = gridSize * cellPx;
 
   const [history, setHistory] = useState<HistorySnapshot[]>([
-    { parts: initialParts, animations: initialAnims },
+    { viewsParts: initialViewsParts, viewsAnims: initialViewsAnims },
   ]);
   const [historyIdx, setHistoryIdx] = useState(0);
 
-  // Editor state
   const [editMode, setEditMode] = useState<EditMode>('rig');
   const [activePart, setActivePart] = useState<PartName>('head');
   const [tool, setTool] = useState<ToolType>('pencil');
@@ -141,16 +170,15 @@ export function App() {
   const [onionSkin, setOnionSkin] = useState(true);
   const [mirrorX, setMirrorX] = useState(false);
 
-  // Animation state
-  const [activeAnim, setActiveAnim] = useState<AnimationType>('idle');
+  const [activeAnim, setActiveAnim] = useState<AnimationType>('walk');
   const [selectedFrameIdx, setSelectedFrameIdx] = useState(0);
   const [playFrameIdx, setPlayFrameIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
   const [fps, setFps] = useState(6);
   const [previewBg, setPreviewBg] = useState<'transparent' | 'dark' | 'grass'>('dark');
 
-  // AI / Status state
   const [showAiModal, setShowAiModal] = useState(false);
+  const [imageApiKey, setImageApiKey] = useState('');
   const [aiKey, setAiKey] = useState('');
   const [aiBaseUrl, setAiBaseUrl] = useState('https://api.openai.com/v1');
   const [aiModel, setAiModel] = useState('gpt-4o-mini');
@@ -166,11 +194,11 @@ export function App() {
   const dirtyStrokeRef = useRef(false);
 
   const pushHistory = useCallback(
-    (nextParts: CharacterParts, nextAnims: AnimationMap) => {
+    (nextVP: ViewPartsMap, nextVA: ViewAnimationsMap) => {
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIdx + 1);
-        const updated = [...sliced, { parts: cloneParts(nextParts), animations: nextAnims }].slice(
-          -35
+        const updated = [...sliced, { viewsParts: cloneViewParts(nextVP), viewsAnims: nextVA }].slice(
+          -30
         );
         setHistoryIdx(updated.length - 1);
         return updated;
@@ -179,26 +207,37 @@ export function App() {
     [historyIdx]
   );
 
-  const applyNewParts = (nextParts: CharacterParts) => {
-    const nextAnims = generateAnimations(nextParts);
-    setParts(nextParts);
-    setAnimations(nextAnims);
-    pushHistory(nextParts, nextAnims);
+  const applyNewAllViews = (nextVP: ViewPartsMap) => {
+    const nextVA = buildAllViewAnimations(nextVP);
+    setViewsParts(nextVP);
+    setViewsAnims(nextVA);
+    pushHistory(nextVP, nextVA);
+  };
+
+  const applySingleViewParts = (targetView: ViewAngle, nextParts: CharacterParts) => {
+    const nextVP: ViewPartsMap = { ...viewsParts, [targetView]: nextParts };
+    const nextVA: ViewAnimationsMap = {
+      ...viewsAnims,
+      [targetView]: generateAnimations(nextParts, targetView),
+    };
+    setViewsParts(nextVP);
+    setViewsAnims(nextVA);
+    pushHistory(nextVP, nextVA);
   };
 
   const handleUndo = () => {
     if (historyIdx <= 0) return;
     const prev = history[historyIdx - 1];
-    setParts(cloneParts(prev.parts));
-    setAnimations(prev.animations);
+    setViewsParts(cloneViewParts(prev.viewsParts));
+    setViewsAnims(prev.viewsAnims);
     setHistoryIdx(historyIdx - 1);
   };
 
   const handleRedo = () => {
     if (historyIdx >= history.length - 1) return;
     const next = history[historyIdx + 1];
-    setParts(cloneParts(next.parts));
-    setAnimations(next.animations);
+    setViewsParts(cloneViewParts(next.viewsParts));
+    setViewsAnims(next.viewsAnims);
     setHistoryIdx(historyIdx + 1);
   };
 
@@ -212,14 +251,10 @@ export function App() {
     const activeFmt = overrideFormat ?? format;
 
     if (activeFmt === 'image') {
-      if (lastUploadedImgRef.current) {
-        const nextParts = imageToCharacterParts(
-          lastUploadedImgRef.current,
-          targetRes,
-          bgTolerance,
-          maxColors
-        );
-        applyNewParts(nextParts);
+      const existing = uploadedPerViewRef.current[view];
+      if (existing) {
+        const nextParts = imageToCharacterParts(existing, targetRes, bgTolerance, maxColors);
+        applySingleViewParts(view, nextParts);
       } else {
         imageInputRef.current?.click();
       }
@@ -232,11 +267,31 @@ export function App() {
       abortRef.current = ctrl;
       try {
         setIsBusy(true);
-        setAiStatus('Подключение к AI Horde...');
-        const img = await generateImageWithAIHorde(text, setAiStatus, ctrl.signal);
-        lastUploadedImgRef.current = img;
+        const viewHint =
+          view === 'right'
+            ? ', side view profile facing right'
+            : view === 'left'
+              ? ', side view profile facing left'
+              : view === 'back'
+                ? ', back view from behind'
+                : ', front view';
+        const trimmedImgKey = imageApiKey.trim();
+        let img: HTMLImageElement;
+        if (trimmedImgKey.startsWith('pk_') || trimmedImgKey.startsWith('sk_')) {
+          setAiStatus('Генерация через Pollinations (3–10 сек)...');
+          img = await generateImageWithPollinations(text + viewHint, trimmedImgKey, ctrl.signal);
+        } else {
+          setAiStatus('Подключение к AI Horde...');
+          img = await generateImageWithAIHorde(
+            text + viewHint,
+            setAiStatus,
+            ctrl.signal,
+            trimmedImgKey || '0000000000'
+          );
+        }
+        uploadedPerViewRef.current[view] = img;
         const nextParts = imageToCharacterParts(img, targetRes, bgTolerance, maxColors);
-        applyNewParts(nextParts);
+        applySingleViewParts(view, nextParts);
         setAiStatus(null);
       } catch (err) {
         setAiStatus(err instanceof Error ? err.message : 'Ошибка нейросети');
@@ -247,16 +302,19 @@ export function App() {
     }
 
     const resSize: GridSize = activeFmt === 'retro24' ? 24 : 64;
-    setTargetRes(resSize);
 
     if (aiKey.trim() && customPrompt === undefined) {
       try {
         setIsBusy(true);
         setAiStatus('Запрос к AI API...');
         const cfg = await generateConfigWithAI(text, aiKey.trim(), aiBaseUrl, aiModel);
-        const nextParts =
-          resSize === 64 ? buildRpg64Character(cfg) : buildRetro24Character(cfg);
-        applyNewParts(nextParts);
+        const nextVP: ViewPartsMap = {
+          front: buildCharacterByConfig(cfg, resSize, 'front'),
+          right: buildCharacterByConfig(cfg, resSize, 'right'),
+          left: buildCharacterByConfig(cfg, resSize, 'left'),
+          back: buildCharacterByConfig(cfg, resSize, 'back'),
+        };
+        applyNewAllViews(nextVP);
         setAiStatus(null);
         setIsBusy(false);
         return;
@@ -267,8 +325,8 @@ export function App() {
     }
 
     setAiStatus(null);
-    const nextParts = generateCharacterByPrompt(text, seed, resSize);
-    applyNewParts(nextParts);
+    const nextVP = generateAllViewsByPrompt(text, seed, resSize);
+    applyNewAllViews(nextVP);
   };
 
   const handleUploadSourceImage = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -278,10 +336,10 @@ export function App() {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        lastUploadedImgRef.current = img;
+        uploadedPerViewRef.current[view] = img;
         setFormat('image');
         const nextParts = imageToCharacterParts(img, targetRes, bgTolerance, maxColors);
-        applyNewParts(nextParts);
+        applySingleViewParts(view, nextParts);
       };
       img.src = String(reader.result);
     };
@@ -293,21 +351,28 @@ export function App() {
     setBgTolerance(nextTol);
     setMaxColors(nextColors);
     setTargetRes(nextRes);
-    if (lastUploadedImgRef.current) {
-      const nextParts = imageToCharacterParts(
-        lastUploadedImgRef.current,
-        nextRes,
-        nextTol,
-        nextColors
-      );
-      applyNewParts(nextParts);
+    const existing = uploadedPerViewRef.current[view];
+    if (existing) {
+      const nextParts = imageToCharacterParts(existing, nextRes, nextTol, nextColors);
+      applySingleViewParts(view, nextParts);
     }
   };
 
+  const handleMirrorRightToLeft = () => {
+    const source = view === 'left' ? viewsParts.right : viewsParts.left;
+    const target: ViewAngle = view === 'left' ? 'left' : 'right';
+    const mirrored = mirrorPartsX(source);
+    applySingleViewParts(target, mirrored);
+    setView(target);
+  };
+
   const handleRebuildAnimations = () => {
-    const rebuilt = generateAnimations(parts);
-    setAnimations(rebuilt);
-    pushHistory(parts, rebuilt);
+    const rebuilt: ViewAnimationsMap = {
+      ...viewsAnims,
+      [view]: generateAnimations(parts, view),
+    };
+    setViewsAnims(rebuilt);
+    pushHistory(viewsParts, rebuilt);
   };
 
   const characterPalette = useMemo(() => {
@@ -327,7 +392,6 @@ export function App() {
     return () => window.clearInterval(id);
   }, [isPlaying, fps]);
 
-  // Preview Canvas
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
@@ -368,14 +432,13 @@ export function App() {
     }
   }, [animations, activeAnim, isPlaying, playFrameIdx, selectedFrameIdx, previewBg, gridSize]);
 
-  // Main Editor Canvas
   useEffect(() => {
     const canvas = mainCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.clearRect(0, 0, CANVAS_PX, CANVAS_PX);
+    ctx.clearRect(0, 0, canvasPx, canvasPx);
 
     if (editMode === 'rig') {
       for (const partName of PART_ORDER) {
@@ -428,12 +491,12 @@ export function App() {
         const pos = i * cellPx + 0.5;
         ctx.beginPath();
         ctx.moveTo(pos, 0);
-        ctx.lineTo(pos, CANVAS_PX);
+        ctx.lineTo(pos, canvasPx);
         ctx.stroke();
 
         ctx.beginPath();
         ctx.moveTo(0, pos);
-        ctx.lineTo(CANVAS_PX, pos);
+        ctx.lineTo(canvasPx, pos);
         ctx.stroke();
       }
     }
@@ -448,6 +511,7 @@ export function App() {
     onionSkin,
     gridSize,
     cellPx,
+    canvasPx,
   ]);
 
   const floodFill = (grid: PixelGrid, startX: number, startY: number, fillColor: string | null) => {
@@ -498,9 +562,10 @@ export function App() {
         }
       }
       const nextParts = { ...parts, [activePart]: updatedLayer };
-      const nextAnims = generateAnimations(nextParts);
-      setParts(nextParts);
-      setAnimations(nextAnims);
+      const nextVP = { ...viewsParts, [view]: nextParts };
+      const nextVA = { ...viewsAnims, [view]: generateAnimations(nextParts, view) };
+      setViewsParts(nextVP);
+      setViewsAnims(nextVA);
       dirtyStrokeRef.current = true;
     } else {
       const currentFrame = animations[activeAnim][selectedFrameIdx];
@@ -518,7 +583,10 @@ export function App() {
       const nextAnimFrames = animations[activeAnim].map((f, i) =>
         i === selectedFrameIdx ? updatedFrame : f
       );
-      setAnimations({ ...animations, [activeAnim]: nextAnimFrames });
+      setViewsAnims({
+        ...viewsAnims,
+        [view]: { ...animations, [activeAnim]: nextAnimFrames },
+      });
       dirtyStrokeRef.current = true;
     }
   };
@@ -546,7 +614,7 @@ export function App() {
 
   const onPointerUp = () => {
     if (isDrawingRef.current && dirtyStrokeRef.current) {
-      pushHistory(parts, animations);
+      pushHistory(viewsParts, viewsAnims);
     }
     isDrawingRef.current = false;
     dirtyStrokeRef.current = false;
@@ -559,11 +627,18 @@ export function App() {
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
-        if (parsed.parts && parsed.animations) {
-          setParts(parsed.parts);
-          setAnimations(parsed.animations);
+        if (parsed.viewsParts && parsed.viewsAnims) {
+          setViewsParts(parsed.viewsParts);
+          setViewsAnims(parsed.viewsAnims);
           if (parsed.prompt) setPrompt(parsed.prompt);
-          pushHistory(parsed.parts, parsed.animations);
+          pushHistory(parsed.viewsParts, parsed.viewsAnims);
+        } else if (parsed.parts && parsed.animations) {
+          const nextVP = { ...viewsParts, [view]: parsed.parts };
+          const nextVA = { ...viewsAnims, [view]: parsed.animations };
+          setViewsParts(nextVP);
+          setViewsAnims(nextVA);
+          if (parsed.prompt) setPrompt(parsed.prompt);
+          pushHistory(nextVP, nextVA);
         }
       } catch {
         alert('Некорректный JSON-файл проекта');
@@ -617,11 +692,12 @@ export function App() {
             <button
               className={`btn ${format === 'ai_horde' ? 'btn-active' : ''}`}
               onClick={() => setFormat('ai_horde')}
-              title="Бесплатная генерация картинок нейросетью (без ключа, ~30–50 сек)"
               type="button"
             >
               <Wand2 size={14} />
-              Нейросеть (Бесплатно)
+              {imageApiKey.trim().startsWith('pk_') || imageApiKey.trim().startsWith('sk_')
+                ? 'Нейросеть (Pollinations)'
+                : 'Нейросеть (Бесплатно)'}
             </button>
           </div>
         </div>
@@ -632,7 +708,7 @@ export function App() {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleGenerate()}
-            placeholder="Опишите персонажа (или выберите формат «Из картинки» для загрузки готового арта)..."
+            placeholder="Опишите персонажа (или загрузите картинку отдельно в каждый ракурс)..."
           />
 
           {isBusy && format === 'ai_horde' ? (
@@ -652,7 +728,11 @@ export function App() {
               type="button"
             >
               <Sparkles size={15} />
-              {isBusy ? 'Генерация...' : format === 'image' ? 'Загрузить картинку' : 'Сгенерировать'}
+              {isBusy
+                ? 'Генерация...'
+                : format === 'image'
+                  ? `Загрузить (${VIEW_LABELS[view]})`
+                  : 'Сгенерировать'}
             </button>
           )}
 
@@ -673,12 +753,13 @@ export function App() {
           )}
 
           <button
-            className={`btn ${aiKey ? 'btn-active' : ''}`}
+            className={`btn ${aiKey || imageApiKey ? 'btn-active' : ''}`}
             onClick={() => setShowAiModal(true)}
-            title="Настройки своего AI API ключа (опционально)"
+            title="Вставить API ключ"
             type="button"
           >
             <Settings size={15} />
+            Ключи API
           </button>
 
           <button
@@ -705,10 +786,37 @@ export function App() {
           />
         </div>
 
+        <div className="topbar-row" style={{ gap: 6 }}>
+          <span className="hint-text">Ракурс:</span>
+          {VIEW_ORDER.map((v) => (
+            <button
+              key={v}
+              className={`btn ${view === v ? 'btn-active' : ''}`}
+              style={{ padding: '5px 10px', fontSize: 12 }}
+              onClick={() => setView(v)}
+              type="button"
+            >
+              {VIEW_LABELS[v]}
+            </button>
+          ))}
+          {(view === 'left' || view === 'right') && (
+            <button
+              className="btn"
+              style={{ padding: '5px 10px', fontSize: 12 }}
+              onClick={handleMirrorRightToLeft}
+              title="Скопировать и отзеркалить противоположный профиль"
+              type="button"
+            >
+              <FlipHorizontal size={13} />
+              {view === 'left' ? 'Отразить из Профиль →' : 'Отразить из Профиль ←'}
+            </button>
+          )}
+        </div>
+
         {(format === 'image' || format === 'ai_horde') && (
           <div className="topbar-row" style={{ gap: 16 }}>
             <label className="hint-text" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>Размер сетки:</span>
+              <span>Сетка:</span>
               <select
                 className="btn"
                 style={{ padding: '4px 8px' }}
@@ -717,7 +825,9 @@ export function App() {
                   handleReprocessImage(bgTolerance, maxColors, Number(e.target.value) as GridSize)
                 }
               >
-                <option value={64}>64×64 (Детальный)</option>
+                <option value={128}>128×128 (Макс. чёткость)</option>
+                <option value={96}>96×96 (Чёткий, без каши)</option>
+                <option value={64}>64×64 (Средний)</option>
                 <option value={24}>24×24 (Ретро)</option>
               </select>
             </label>
@@ -736,7 +846,7 @@ export function App() {
             </label>
 
             <label className="hint-text" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>Цветов:</span>
+              <span>Палитра:</span>
               <select
                 className="btn"
                 style={{ padding: '4px 8px' }}
@@ -745,10 +855,9 @@ export function App() {
                   handleReprocessImage(bgTolerance, Number(e.target.value), targetRes)
                 }
               >
-                <option value={16}>16 цветов</option>
                 <option value={24}>24 цвета</option>
-                <option value={32}>32 цвета</option>
-                <option value={0}>Все цвета</option>
+                <option value={48}>48 цветов</option>
+                <option value={0}>Все цвета (как в оригинале)</option>
               </select>
             </label>
           </div>
@@ -804,8 +913,8 @@ export function App() {
             </div>
             <p className="hint-text" style={{ marginTop: 6 }}>
               {editMode === 'rig'
-                ? 'Правки части тела автоматически обновляют все 4 анимации.'
-                : `Редактирование кадра #${selectedFrameIdx + 1} анимации «${ANIMATION_LABELS[activeAnim]}».`}
+                ? 'Правки части тела обновляют все 4 анимации этого ракурса.'
+                : `Кадр #${selectedFrameIdx + 1} («${ANIMATION_LABELS[activeAnim]}», ${VIEW_LABELS[view]}).`}
             </p>
           </div>
 
@@ -967,10 +1076,10 @@ export function App() {
           <div className="pixel-canvas-wrap">
             <canvas
               ref={mainCanvasRef}
-              width={CANVAS_PX}
-              height={CANVAS_PX}
+              width={canvasPx}
+              height={canvasPx}
               className="pixel-canvas"
-              style={{ width: '100%', maxWidth: CANVAS_PX, aspectRatio: '1 / 1' }}
+              style={{ width: '100%', maxWidth: 512, aspectRatio: '1 / 1' }}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
@@ -980,13 +1089,13 @@ export function App() {
           </div>
 
           <span className="hint-text">
-            Холст {gridSize}×{gridSize} • Левая кнопка: рисовать • Правая кнопка: стирать
+            Холст {gridSize}×{gridSize} • Ракурс: {VIEW_LABELS[view]}
           </span>
         </section>
 
         <aside className="panel">
           <div>
-            <div className="section-title">Предпросмотр анимации</div>
+            <div className="section-title">Предпросмотр ({VIEW_LABELS[view]})</div>
             <div className="preview-box">
               <canvas
                 ref={previewCanvasRef}
@@ -1074,7 +1183,7 @@ export function App() {
                     animations[activeAnim],
                     fps,
                     previewBg === 'dark' ? '#0b0d14' : previewBg === 'grass' ? '#1e293b' : null,
-                    `character-${activeAnim}.gif`
+                    `character-${view}-${activeAnim}.gif`
                   )
                 }
                 type="button"
@@ -1085,7 +1194,9 @@ export function App() {
 
               <button
                 className="btn"
-                onClick={() => exportSpriteSheetPng(animations, 'character-spritesheet.png')}
+                onClick={() =>
+                  exportSpriteSheetPng(animations, `spritesheet-${view}.png`)
+                }
                 type="button"
               >
                 <Download size={15} />
@@ -1097,7 +1208,7 @@ export function App() {
                 onClick={() =>
                   exportSingleFramePng(
                     animations[activeAnim][selectedFrameIdx],
-                    'character-frame.png'
+                    `character-${view}.png`
                   )
                 }
                 type="button"
@@ -1109,7 +1220,7 @@ export function App() {
               <button
                 className="btn"
                 onClick={() =>
-                  exportJsonData({ prompt, parts, animations }, 'pixelforge-project.json')
+                  exportJsonData({ prompt, viewsParts, viewsAnims }, 'pixelforge-project.json')
                 }
                 type="button"
               >
@@ -1124,14 +1235,23 @@ export function App() {
       {showAiModal && (
         <div className="modal-backdrop" onClick={() => setShowAiModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ fontSize: 16 }}>Настройки своего AI API (опционально)</h3>
+            <h3 style={{ fontSize: 16 }}>Ключи API для нейросети</h3>
             <p className="hint-text">
-              Форматы RPG 64×64, Ретро 24×24, Из картинки и Нейросеть (AI Horde) работают без
-              ключа. Здесь можно подключить свой OpenAI-совместимый ключ для разбора сложных
-              описаний в режимах RPG 64×64 / Ретро 24×24.
+              Вставьте ключ от <b>aihorde.net/register</b> или <b>enter.pollinations.ai</b> (<code>sk_...</code>).
             </p>
             <label className="field-label">
-              API Base URL
+              Ключ генерации картинок
+              <input
+                className="prompt-input"
+                type="password"
+                value={imageApiKey}
+                onChange={(e) => setImageApiKey(e.target.value)}
+                placeholder="sk_... или ключ AI Horde"
+              />
+            </label>
+            <hr style={{ border: 'none', borderTop: '1px solid var(--border)' }} />
+            <label className="field-label">
+              OpenAI API Base URL
               <input
                 className="prompt-input"
                 value={aiBaseUrl}
@@ -1147,7 +1267,7 @@ export function App() {
               />
             </label>
             <label className="field-label">
-              API Key (оставьте пустым для автономной работы)
+              OpenAI API Key
               <input
                 className="prompt-input"
                 type="password"
@@ -1157,8 +1277,15 @@ export function App() {
               />
             </label>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-              <button className="btn" onClick={() => setAiKey('')} type="button">
-                Сбросить ключ
+              <button
+                className="btn"
+                onClick={() => {
+                  setAiKey('');
+                  setImageApiKey('');
+                }}
+                type="button"
+              >
+                Сбросить ключи
               </button>
               <button className="btn btn-primary" onClick={() => setShowAiModal(false)} type="button">
                 Готово
