@@ -85,7 +85,7 @@ export function exportSpriteSheetPng(
   const order: AnimationType[] = ['idle', 'walk', 'attack', 'jump'];
   const gridSize = getGridSize(animations.idle[0] ?? []);
   const scale = gridSize >= 64 ? 2 : 4;
-  const cols = 4;
+  const cols = Math.max(1, ...order.map((a) => animations[a].length));
   const rows = order.length;
   const cellSize = gridSize * scale;
 
