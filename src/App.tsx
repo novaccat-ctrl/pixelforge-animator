@@ -15,6 +15,7 @@ import {
   Redo2,
   RefreshCw,
   Settings,
+  Share2,
   Sparkles,
   Undo2,
   Upload,
@@ -27,16 +28,19 @@ import {
   EditMode,
   GenerationFormat,
   GridSize,
+  JointId,
   PART_LABELS,
   PART_ORDER,
   PartName,
   PixelGrid,
+  SkeletonPose,
   ToolType,
   VIEW_LABELS,
   VIEW_ORDER,
   ViewAnimationsMap,
   ViewAngle,
   ViewPartsMap,
+  ViewSkeletonMap,
   getGridSize,
 } from './types/pixel';
 import { RETRO_PALETTE } from './utils/color';
@@ -51,6 +55,13 @@ import {
   mirrorPartsX,
 } from './engine/generator';
 import { flattenParts, generateAnimations } from './engine/animator';
+import {
+  BONE_DEFS,
+  JOINT_LABELS,
+  cloneSkeleton,
+  createAutoSkeleton,
+  generateSkeletonAnimations,
+} from './engine/skeleton';
 import {
   exportAnimatedGif,
   exportJsonData,
@@ -70,6 +81,7 @@ const PRESETS = [
 interface HistorySnapshot {
   viewsParts: ViewPartsMap;
   viewsAnims: ViewAnimationsMap;
+  viewsSkels: ViewSkeletonMap;
 }
 
 function buildAllViewAnimations(viewsParts: ViewPartsMap): ViewAnimationsMap {
@@ -87,6 +99,15 @@ function cloneViewParts(vp: ViewPartsMap): ViewPartsMap {
     right: cloneParts(vp.right),
     left: cloneParts(vp.left),
     back: cloneParts(vp.back),
+  };
+}
+
+function cloneViewSkels(vs: ViewSkeletonMap): ViewSkeletonMap {
+  return {
+    front: vs.front ? cloneSkeleton(vs.front) : null,
+    right: vs.right ? cloneSkeleton(vs.right) : null,
+    left: vs.left ? cloneSkeleton(vs.left) : null,
+    back: vs.back ? cloneSkeleton(vs.back) : null,
   };
 }
 
@@ -145,19 +166,27 @@ export function App() {
     () => buildAllViewAnimations(initialViewsParts),
     [initialViewsParts]
   );
+  const initialViewsSkels: ViewSkeletonMap = { front: null, right: null, left: null, back: null };
 
   const [viewsParts, setViewsParts] = useState<ViewPartsMap>(initialViewsParts);
   const [viewsAnims, setViewsAnims] = useState<ViewAnimationsMap>(initialViewsAnims);
+  const [viewsSkels, setViewsSkels] = useState<ViewSkeletonMap>(initialViewsSkels);
 
   const parts = viewsParts[view];
   const animations = viewsAnims[view];
+  const activeSkel = viewsSkels[view];
+  const frameCount = animations[activeAnim].length;
 
   const gridSize = getGridSize(parts.head);
   const cellPx = Math.max(4, Math.floor(512 / gridSize));
   const canvasPx = gridSize * cellPx;
 
   const [history, setHistory] = useState<HistorySnapshot[]>([
-    { viewsParts: initialViewsParts, viewsAnims: initialViewsAnims },
+    {
+      viewsParts: initialViewsParts,
+      viewsAnims: initialViewsAnims,
+      viewsSkels: initialViewsSkels,
+    },
   ]);
   const [historyIdx, setHistoryIdx] = useState(0);
 
@@ -168,12 +197,13 @@ export function App() {
   const [showGrid, setShowGrid] = useState(false);
   const [onionSkin, setOnionSkin] = useState(true);
   const [mirrorX, setMirrorX] = useState(false);
+  const [hoveredJoint, setHoveredJoint] = useState<JointId | null>(null);
 
   const [activeAnim, setActiveAnim] = useState<AnimationType>('walk');
   const [selectedFrameIdx, setSelectedFrameIdx] = useState(0);
   const [playFrameIdx, setPlayFrameIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
-  const [fps, setFps] = useState(6);
+  const [fps, setFps] = useState(8);
   const [previewBg, setPreviewBg] = useState<'transparent' | 'dark' | 'grass'>('dark');
 
   const [showAiModal, setShowAiModal] = useState(false);
@@ -191,14 +221,20 @@ export function App() {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const isDrawingRef = useRef(false);
   const dirtyStrokeRef = useRef(false);
+  const draggingJointRef = useRef<JointId | null>(null);
 
   const pushHistory = useCallback(
-    (nextVP: ViewPartsMap, nextVA: ViewAnimationsMap) => {
+    (nextVP: ViewPartsMap, nextVA: ViewAnimationsMap, nextVS: ViewSkeletonMap) => {
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIdx + 1);
-        const updated = [...sliced, { viewsParts: cloneViewParts(nextVP), viewsAnims: nextVA }].slice(
-          -30
-        );
+        const updated = [
+          ...sliced,
+          {
+            viewsParts: cloneViewParts(nextVP),
+            viewsAnims: nextVA,
+            viewsSkels: cloneViewSkels(nextVS),
+          },
+        ].slice(-25);
         setHistoryIdx(updated.length - 1);
         return updated;
       });
@@ -206,22 +242,50 @@ export function App() {
     [historyIdx]
   );
 
+  const rebuildViewAnim = (
+    targetParts: CharacterParts,
+    targetView: ViewAngle,
+    skel: SkeletonPose | null
+  ) => {
+    if (skel) {
+      return generateSkeletonAnimations(flattenParts(targetParts), skel, targetView);
+    }
+    return generateAnimations(targetParts, targetView);
+  };
+
   const applyNewAllViews = (nextVP: ViewPartsMap) => {
+    const emptySkels: ViewSkeletonMap = { front: null, right: null, left: null, back: null };
     const nextVA = buildAllViewAnimations(nextVP);
     setViewsParts(nextVP);
     setViewsAnims(nextVA);
-    pushHistory(nextVP, nextVA);
+    setViewsSkels(emptySkels);
+    setEditMode('rig');
+    setSelectedFrameIdx(0);
+    setPlayFrameIdx(0);
+    pushHistory(nextVP, nextVA, emptySkels);
   };
 
-  const applySingleViewParts = (targetView: ViewAngle, nextParts: CharacterParts) => {
+  const applySingleViewWithSkeleton = (
+    targetView: ViewAngle,
+    nextParts: CharacterParts,
+    poseViewHint: ViewAngle = targetView
+  ) => {
+    const flat = flattenParts(nextParts);
+    const sz = getGridSize(flat);
+    const skel = createAutoSkeleton(flat, sz, poseViewHint);
     const nextVP: ViewPartsMap = { ...viewsParts, [targetView]: nextParts };
+    const nextVS: ViewSkeletonMap = { ...viewsSkels, [targetView]: skel };
     const nextVA: ViewAnimationsMap = {
       ...viewsAnims,
-      [targetView]: generateAnimations(nextParts, targetView),
+      [targetView]: generateSkeletonAnimations(flat, skel, targetView),
     };
     setViewsParts(nextVP);
+    setViewsSkels(nextVS);
     setViewsAnims(nextVA);
-    pushHistory(nextVP, nextVA);
+    setEditMode('skeleton');
+    setSelectedFrameIdx(0);
+    setPlayFrameIdx(0);
+    pushHistory(nextVP, nextVA, nextVS);
   };
 
   const handleUndo = () => {
@@ -229,6 +293,7 @@ export function App() {
     const prev = history[historyIdx - 1];
     setViewsParts(cloneViewParts(prev.viewsParts));
     setViewsAnims(prev.viewsAnims);
+    setViewsSkels(cloneViewSkels(prev.viewsSkels));
     setHistoryIdx(historyIdx - 1);
   };
 
@@ -237,6 +302,7 @@ export function App() {
     const next = history[historyIdx + 1];
     setViewsParts(cloneViewParts(next.viewsParts));
     setViewsAnims(next.viewsAnims);
+    setViewsSkels(cloneViewSkels(next.viewsSkels));
     setHistoryIdx(historyIdx + 1);
   };
 
@@ -253,7 +319,7 @@ export function App() {
       const existing = uploadedPerViewRef.current[view];
       if (existing) {
         const nextParts = imageToCharacterParts(existing, targetRes, bgTolerance, maxColors);
-        applySingleViewParts(view, nextParts);
+        applySingleViewWithSkeleton(view, nextParts);
       } else {
         imageInputRef.current?.click();
       }
@@ -290,7 +356,7 @@ export function App() {
         }
         uploadedPerViewRef.current[view] = img;
         const nextParts = imageToCharacterParts(img, targetRes, bgTolerance, maxColors);
-        applySingleViewParts(view, nextParts);
+        applySingleViewWithSkeleton(view, nextParts);
         setAiStatus(null);
       } catch (err) {
         setAiStatus(err instanceof Error ? err.message : 'Ошибка нейросети');
@@ -338,7 +404,7 @@ export function App() {
         uploadedPerViewRef.current[view] = img;
         setFormat('image');
         const nextParts = imageToCharacterParts(img, targetRes, bgTolerance, maxColors);
-        applySingleViewParts(view, nextParts);
+        applySingleViewWithSkeleton(view, nextParts);
       };
       img.src = String(reader.result);
     };
@@ -353,25 +419,53 @@ export function App() {
     const existing = uploadedPerViewRef.current[view];
     if (existing) {
       const nextParts = imageToCharacterParts(existing, nextRes, nextTol, nextColors);
-      applySingleViewParts(view, nextParts);
+      applySingleViewWithSkeleton(view, nextParts);
     }
+  };
+
+  const handleResetSkeletonPose = (poseAngle: ViewAngle) => {
+    const flat = flattenParts(parts);
+    const nextSkel = createAutoSkeleton(flat, gridSize, poseAngle);
+    const nextVS: ViewSkeletonMap = { ...viewsSkels, [view]: nextSkel };
+    const nextVA: ViewAnimationsMap = {
+      ...viewsAnims,
+      [view]: generateSkeletonAnimations(flat, nextSkel, poseAngle),
+    };
+    setViewsSkels(nextVS);
+    setViewsAnims(nextVA);
+    pushHistory(viewsParts, nextVA, nextVS);
+  };
+
+  const handleEnableSkeletonMode = () => {
+    if (!activeSkel) {
+      const flat = flattenParts(parts);
+      const nextSkel = createAutoSkeleton(flat, gridSize, view);
+      const nextVS: ViewSkeletonMap = { ...viewsSkels, [view]: nextSkel };
+      const nextVA: ViewAnimationsMap = {
+        ...viewsAnims,
+        [view]: generateSkeletonAnimations(flat, nextSkel, view),
+      };
+      setViewsSkels(nextVS);
+      setViewsAnims(nextVA);
+    }
+    setEditMode('skeleton');
   };
 
   const handleMirrorRightToLeft = () => {
     const source = view === 'left' ? viewsParts.right : viewsParts.left;
     const target: ViewAngle = view === 'left' ? 'left' : 'right';
     const mirrored = mirrorPartsX(source);
-    applySingleViewParts(target, mirrored);
+    applySingleViewWithSkeleton(target, mirrored, target);
     setView(target);
   };
 
   const handleRebuildAnimations = () => {
     const rebuilt: ViewAnimationsMap = {
       ...viewsAnims,
-      [view]: generateAnimations(parts, view),
+      [view]: rebuildViewAnim(parts, view, activeSkel),
     };
     setViewsAnims(rebuilt);
-    pushHistory(viewsParts, rebuilt);
+    pushHistory(viewsParts, rebuilt, viewsSkels);
   };
 
   const characterPalette = useMemo(() => {
@@ -386,10 +480,10 @@ export function App() {
   useEffect(() => {
     if (!isPlaying) return;
     const id = window.setInterval(() => {
-      setPlayFrameIdx((f) => (f + 1) % 4);
+      setPlayFrameIdx((f) => (f + 1) % frameCount);
     }, Math.round(1000 / fps));
     return () => window.clearInterval(id);
-  }, [isPlaying, fps]);
+  }, [isPlaying, fps, frameCount]);
 
   useEffect(() => {
     const canvas = previewCanvasRef.current;
@@ -415,8 +509,9 @@ export function App() {
       ctx.fillRect(0, size - Math.max(5, scale), size, Math.max(5, scale));
     }
 
-    const frameIdx = isPlaying ? playFrameIdx : selectedFrameIdx;
-    const frameGrid = animations[activeAnim][frameIdx] ?? animations[activeAnim][0];
+    const frames = animations[activeAnim];
+    const safeIdx = (isPlaying ? playFrameIdx : selectedFrameIdx) % frames.length;
+    const frameGrid = frames[safeIdx] ?? frames[0];
     const fSize = getGridSize(frameGrid);
     const fScale = size / fSize;
 
@@ -454,10 +549,56 @@ export function App() {
         }
       }
       ctx.globalAlpha = 1;
+    } else if (editMode === 'skeleton') {
+      const flat = flattenParts(parts);
+      for (let y = 0; y < gridSize; y++) {
+        for (let x = 0; x < gridSize; x++) {
+          const c = flat[y * gridSize + x];
+          if (c) {
+            ctx.fillStyle = c;
+            ctx.fillRect(x * cellPx, y * cellPx, cellPx, cellPx);
+          }
+        }
+      }
+
+      if (activeSkel) {
+        ctx.lineCap = 'round';
+        for (const bone of BONE_DEFS) {
+          const a = activeSkel[bone.start];
+          const b = activeSkel[bone.end];
+          ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.moveTo(a.x * cellPx, a.y * cellPx);
+          ctx.lineTo(b.x * cellPx, b.y * cellPx);
+          ctx.stroke();
+
+          ctx.strokeStyle = bone.color;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(a.x * cellPx, a.y * cellPx);
+          ctx.lineTo(b.x * cellPx, b.y * cellPx);
+          ctx.stroke();
+        }
+
+        (Object.keys(activeSkel) as JointId[]).forEach((jId) => {
+          const pt = activeSkel[jId];
+          const isHov = hoveredJoint === jId;
+          ctx.beginPath();
+          ctx.arc(pt.x * cellPx, pt.y * cellPx, isHov ? 8 : 6, 0, Math.PI * 2);
+          ctx.fillStyle = isHov ? '#fbbf24' : '#ffffff';
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#0f172a';
+          ctx.stroke();
+        });
+      }
     } else {
+      const frames = animations[activeAnim];
+      const safeIdx = selectedFrameIdx % frames.length;
       if (onionSkin) {
-        const prevIdx = (selectedFrameIdx + 3) % 4;
-        const prevFrame = animations[activeAnim][prevIdx];
+        const prevIdx = (safeIdx + frames.length - 1) % frames.length;
+        const prevFrame = frames[prevIdx];
         ctx.globalAlpha = 0.25;
         for (let y = 0; y < gridSize; y++) {
           for (let x = 0; x < gridSize; x++) {
@@ -471,7 +612,7 @@ export function App() {
         ctx.globalAlpha = 1;
       }
 
-      const frame = animations[activeAnim][selectedFrameIdx];
+      const frame = frames[safeIdx];
       for (let y = 0; y < gridSize; y++) {
         for (let x = 0; x < gridSize; x++) {
           const c = frame[y * gridSize + x];
@@ -502,6 +643,8 @@ export function App() {
   }, [
     parts,
     animations,
+    activeSkel,
+    hoveredJoint,
     editMode,
     activePart,
     activeAnim,
@@ -536,7 +679,7 @@ export function App() {
 
     if (effectiveTool === 'picker') {
       const sourceGrid =
-        editMode === 'rig' ? flattenParts(parts) : animations[activeAnim][selectedFrameIdx];
+        editMode === 'rig' ? flattenParts(parts) : animations[activeAnim][selectedFrameIdx % frameCount];
       const picked = sourceGrid[idx];
       if (picked) {
         setColor(picked);
@@ -562,12 +705,14 @@ export function App() {
       }
       const nextParts = { ...parts, [activePart]: updatedLayer };
       const nextVP = { ...viewsParts, [view]: nextParts };
-      const nextVA = { ...viewsAnims, [view]: generateAnimations(nextParts, view) };
+      const nextVA = { ...viewsAnims, [view]: rebuildViewAnim(nextParts, view, activeSkel) };
       setViewsParts(nextVP);
       setViewsAnims(nextVA);
       dirtyStrokeRef.current = true;
-    } else {
-      const currentFrame = animations[activeAnim][selectedFrameIdx];
+    } else if (editMode === 'frame') {
+      const frames = animations[activeAnim];
+      const safeIdx = selectedFrameIdx % frames.length;
+      const currentFrame = frames[safeIdx];
       let updatedFrame: PixelGrid;
       if (effectiveTool === 'fill') {
         updatedFrame = floodFill(currentFrame, x, y, paintVal);
@@ -579,9 +724,7 @@ export function App() {
           updatedFrame[y * gridSize + mx] = paintVal;
         }
       }
-      const nextAnimFrames = animations[activeAnim].map((f, i) =>
-        i === selectedFrameIdx ? updatedFrame : f
-      );
+      const nextAnimFrames = frames.map((f, i) => (i === safeIdx ? updatedFrame : f));
       setViewsAnims({
         ...viewsAnims,
         [view]: { ...animations, [activeAnim]: nextAnimFrames },
@@ -590,30 +733,87 @@ export function App() {
     }
   };
 
-  const getCellFromPointer = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] => {
+  const getFloatCoordFromPointer = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.floor(((e.clientX - rect.left) / rect.width) * gridSize);
-    const y = Math.floor(((e.clientY - rect.top) / rect.height) * gridSize);
-    return [x, y];
+    const gx = ((e.clientX - rect.left) / rect.width) * gridSize;
+    const gy = ((e.clientY - rect.top) / rect.height) * gridSize;
+    return [gx, gy];
+  };
+
+  const findNearestJoint = (gx: number, gy: number): JointId | null => {
+    if (!activeSkel) return null;
+    const maxR = Math.max(3.5, gridSize * 0.065);
+    let best: JointId | null = null;
+    let bestD = maxR;
+    (Object.keys(activeSkel) as JointId[]).forEach((jId) => {
+      const d = Math.hypot(activeSkel[jId].x - gx, activeSkel[jId].y - gy);
+      if (d < bestD) {
+        bestD = d;
+        best = jId;
+      }
+    });
+    return best;
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
+    const [gx, gy] = getFloatCoordFromPointer(e);
+
+    if (editMode === 'skeleton') {
+      const hit = findNearestJoint(gx, gy);
+      if (hit) {
+        draggingJointRef.current = hit;
+        setHoveredJoint(hit);
+      }
+      return;
+    }
+
     isDrawingRef.current = true;
-    const [x, y] = getCellFromPointer(e);
-    applyToolAt(x, y, e.button === 2);
+    applyToolAt(Math.floor(gx), Math.floor(gy), e.button === 2);
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const [gx, gy] = getFloatCoordFromPointer(e);
+
+    if (editMode === 'skeleton') {
+      if (draggingJointRef.current && activeSkel) {
+        const clampedX = Math.max(1, Math.min(gridSize - 2, gx));
+        const clampedY = Math.max(1, Math.min(gridSize - 2, gy));
+        const nextSkel: SkeletonPose = {
+          ...activeSkel,
+          [draggingJointRef.current]: { x: clampedX, y: clampedY },
+        };
+        const nextVS: ViewSkeletonMap = { ...viewsSkels, [view]: nextSkel };
+        const nextVA: ViewAnimationsMap = {
+          ...viewsAnims,
+          [view]: generateSkeletonAnimations(flattenParts(parts), nextSkel, view),
+        };
+        setViewsSkels(nextVS);
+        setViewsAnims(nextVA);
+        dirtyStrokeRef.current = true;
+      } else {
+        setHoveredJoint(findNearestJoint(gx, gy));
+      }
+      return;
+    }
+
     if (!isDrawingRef.current || tool === 'fill' || tool === 'picker') return;
-    const [x, y] = getCellFromPointer(e);
-    applyToolAt(x, y, (e.buttons & 2) === 2);
+    applyToolAt(Math.floor(gx), Math.floor(gy), (e.buttons & 2) === 2);
   };
 
   const onPointerUp = () => {
+    if (draggingJointRef.current) {
+      draggingJointRef.current = null;
+      if (dirtyStrokeRef.current) {
+        pushHistory(viewsParts, viewsAnims, viewsSkels);
+      }
+      dirtyStrokeRef.current = false;
+      return;
+    }
+
     if (isDrawingRef.current && dirtyStrokeRef.current) {
-      pushHistory(viewsParts, viewsAnims);
+      pushHistory(viewsParts, viewsAnims, viewsSkels);
     }
     isDrawingRef.current = false;
     dirtyStrokeRef.current = false;
@@ -627,17 +827,24 @@ export function App() {
       try {
         const parsed = JSON.parse(String(reader.result));
         if (parsed.viewsParts && parsed.viewsAnims) {
+          const skels: ViewSkeletonMap = parsed.viewsSkels ?? {
+            front: null,
+            right: null,
+            left: null,
+            back: null,
+          };
           setViewsParts(parsed.viewsParts);
           setViewsAnims(parsed.viewsAnims);
+          setViewsSkels(skels);
           if (parsed.prompt) setPrompt(parsed.prompt);
-          pushHistory(parsed.viewsParts, parsed.viewsAnims);
+          pushHistory(parsed.viewsParts, parsed.viewsAnims, skels);
         } else if (parsed.parts && parsed.animations) {
           const nextVP = { ...viewsParts, [view]: parsed.parts };
           const nextVA = { ...viewsAnims, [view]: parsed.animations };
           setViewsParts(nextVP);
           setViewsAnims(nextVA);
           if (parsed.prompt) setPrompt(parsed.prompt);
-          pushHistory(nextVP, nextVA);
+          pushHistory(nextVP, nextVA, viewsSkels);
         }
       } catch {
         alert('Некорректный JSON-файл проекта');
@@ -686,7 +893,7 @@ export function App() {
               type="button"
             >
               <ImageIcon size={14} />
-              Из картинки
+              Из картинки (Скелет)
             </button>
             <button
               className={`btn ${format === 'ai_horde' ? 'btn-active' : ''}`}
@@ -707,7 +914,7 @@ export function App() {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleGenerate()}
-            placeholder="Опишите персонажа (или загрузите картинку отдельно в каждый ракурс)..."
+            placeholder="Опишите персонажа (или загрузите картинку и расставьте точки суставов)..."
           />
 
           {isBusy && format === 'ai_horde' ? (
@@ -856,7 +1063,7 @@ export function App() {
               >
                 <option value={24}>24 цвета</option>
                 <option value={48}>48 цветов</option>
-                <option value={0}>Все цвета (как в оригинале)</option>
+                <option value={0}>Все цвета</option>
               </select>
             </label>
           </div>
@@ -892,84 +1099,157 @@ export function App() {
         <aside className="panel">
           <div>
             <div className="section-title">Режим редактирования</div>
-            <div className="mode-tabs">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
               <button
                 className={`btn ${editMode === 'rig' ? 'btn-active' : ''}`}
+                style={{ padding: '7px 6px', fontSize: 12 }}
                 onClick={() => setEditMode('rig')}
                 type="button"
               >
-                <Layers size={14} />
+                <Layers size={13} />
                 База
               </button>
               <button
+                className={`btn ${editMode === 'skeleton' ? 'btn-active' : ''}`}
+                style={{ padding: '7px 6px', fontSize: 12 }}
+                onClick={handleEnableSkeletonMode}
+                type="button"
+              >
+                <Share2 size={13} />
+                Скелет
+              </button>
+              <button
                 className={`btn ${editMode === 'frame' ? 'btn-active' : ''}`}
+                style={{ padding: '7px 6px', fontSize: 12 }}
                 onClick={() => setEditMode('frame')}
                 type="button"
               >
-                <Film size={14} />
+                <Film size={13} />
                 Кадр
               </button>
             </div>
             <p className="hint-text" style={{ marginTop: 6 }}>
-              {editMode === 'rig'
-                ? 'Правки части тела обновляют все 4 анимации этого ракурса.'
-                : `Кадр #${selectedFrameIdx + 1} («${ANIMATION_LABELS[activeAnim]}», ${VIEW_LABELS[view]}).`}
+              {editMode === 'skeleton'
+                ? hoveredJoint
+                  ? `Сустав: ${JOINT_LABELS[hoveredJoint]} (перетащите мышкой)`
+                  : 'Перетащите кружки суставов точно на голову, локти, колени и стопы.'
+                : editMode === 'rig'
+                  ? 'Правки части тела обновляют все анимации этого ракурса.'
+                  : `Кадр #${(selectedFrameIdx % frameCount) + 1} («${ANIMATION_LABELS[activeAnim]}»).`}
             </p>
           </div>
 
-          <div>
-            <div className="section-title">Инструменты</div>
-            <div className="tools-grid">
+          {editMode === 'skeleton' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="section-title">Быстрая расстановка костей</div>
               <button
-                className={`btn ${tool === 'pencil' ? 'btn-active' : ''}`}
-                onClick={() => setTool('pencil')}
-                title="Карандаш"
+                className="btn"
+                onClick={() => handleResetSkeletonPose('front')}
                 type="button"
               >
-                <Pencil size={15} />
+                Авто-скелет: Анфас
               </button>
               <button
-                className={`btn ${tool === 'eraser' ? 'btn-active' : ''}`}
-                onClick={() => setTool('eraser')}
-                title="Ластик (или ПКМ)"
+                className="btn"
+                onClick={() => handleResetSkeletonPose('right')}
                 type="button"
               >
-                <Eraser size={15} />
+                Авто-скелет: Профиль →
               </button>
               <button
-                className={`btn ${tool === 'fill' ? 'btn-active' : ''}`}
-                onClick={() => setTool('fill')}
-                title="Заливка"
+                className="btn"
+                onClick={() => handleResetSkeletonPose('left')}
                 type="button"
               >
-                <PaintBucket size={15} />
+                Авто-скелет: Профиль ←
               </button>
-              <button
-                className={`btn ${tool === 'picker' ? 'btn-active' : ''}`}
-                onClick={() => setTool('picker')}
-                title="Пипетка"
-                type="button"
-              >
-                <Pipette size={15} />
-              </button>
+              <p className="hint-text" style={{ marginTop: 4 }}>
+                Совет: выберите профиль, если персонаж смотрит вбок — тогда в ходьбе ноги будут
+                сгибаться и зашагивать друг за друга!
+              </p>
             </div>
-          </div>
+          ) : (
+            <>
+              <div>
+                <div className="section-title">Инструменты</div>
+                <div className="tools-grid">
+                  <button
+                    className={`btn ${tool === 'pencil' ? 'btn-active' : ''}`}
+                    onClick={() => setTool('pencil')}
+                    title="Карандаш"
+                    type="button"
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    className={`btn ${tool === 'eraser' ? 'btn-active' : ''}`}
+                    onClick={() => setTool('eraser')}
+                    title="Ластик (или ПКМ)"
+                    type="button"
+                  >
+                    <Eraser size={15} />
+                  </button>
+                  <button
+                    className={`btn ${tool === 'fill' ? 'btn-active' : ''}`}
+                    onClick={() => setTool('fill')}
+                    title="Заливка"
+                    type="button"
+                  >
+                    <PaintBucket size={15} />
+                  </button>
+                  <button
+                    className={`btn ${tool === 'picker' ? 'btn-active' : ''}`}
+                    onClick={() => setTool('picker')}
+                    title="Пипетка"
+                    type="button"
+                  >
+                    <Pipette size={15} />
+                  </button>
+                </div>
+              </div>
 
-          <div>
-            <div className="section-title" style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Цвет</span>
-              <input
-                type="color"
-                value={color}
-                onChange={(e) => setColor(e.target.value)}
-                style={{ width: 28, height: 20, border: 'none', background: 'transparent', cursor: 'pointer' }}
-              />
-            </div>
-            {characterPalette.length > 0 && (
-              <>
-                <div className="hint-text" style={{ marginBottom: 4 }}>Палитра персонажа:</div>
-                <div className="palette-grid" style={{ marginBottom: 8 }}>
-                  {characterPalette.map((c) => (
+              <div>
+                <div
+                  className="section-title"
+                  style={{ display: 'flex', justifyContent: 'space-between' }}
+                >
+                  <span>Цвет</span>
+                  <input
+                    type="color"
+                    value={color}
+                    onChange={(e) => setColor(e.target.value)}
+                    style={{
+                      width: 28,
+                      height: 20,
+                      border: 'none',
+                      background: 'transparent',
+                      cursor: 'pointer',
+                    }}
+                  />
+                </div>
+                {characterPalette.length > 0 && (
+                  <>
+                    <div className="hint-text" style={{ marginBottom: 4 }}>
+                      Палитра персонажа:
+                    </div>
+                    <div className="palette-grid" style={{ marginBottom: 8 }}>
+                      {characterPalette.map((c) => (
+                        <button
+                          key={c}
+                          className={`swatch ${color.toLowerCase() === c ? 'selected' : ''}`}
+                          style={{ background: c }}
+                          onClick={() => setColor(c)}
+                          type="button"
+                        />
+                      ))}
+                    </div>
+                  </>
+                )}
+                <div className="hint-text" style={{ marginBottom: 4 }}>
+                  Базовая палитра:
+                </div>
+                <div className="palette-grid">
+                  {RETRO_PALETTE.map((c) => (
                     <button
                       key={c}
                       className={`swatch ${color.toLowerCase() === c ? 'selected' : ''}`}
@@ -979,45 +1259,42 @@ export function App() {
                     />
                   ))}
                 </div>
-              </>
-            )}
-            <div className="hint-text" style={{ marginBottom: 4 }}>Базовая палитра:</div>
-            <div className="palette-grid">
-              {RETRO_PALETTE.map((c) => (
-                <button
-                  key={c}
-                  className={`swatch ${color.toLowerCase() === c ? 'selected' : ''}`}
-                  style={{ background: c }}
-                  onClick={() => setColor(c)}
-                  type="button"
-                />
-              ))}
-            </div>
-          </div>
-
-          {editMode === 'rig' ? (
-            <div>
-              <div className="section-title">Слои (Части тела)</div>
-              <div className="layers-list">
-                {(
-                  ['head', 'torso', 'cape', 'weapon', 'frontArm', 'backArm', 'leftLeg', 'rightLeg'] as PartName[]
-                ).map((p) => (
-                  <button
-                    key={p}
-                    className={`layer-btn ${activePart === p ? 'selected' : ''}`}
-                    onClick={() => setActivePart(p)}
-                    type="button"
-                  >
-                    <span>{PART_LABELS[p]}</span>
-                  </button>
-                ))}
               </div>
-            </div>
-          ) : (
-            <button className="btn" onClick={handleRebuildAnimations} type="button">
-              <RefreshCw size={14} />
-              Пересобрать кадры из базы
-            </button>
+
+              {editMode === 'rig' ? (
+                <div>
+                  <div className="section-title">Слои (Части тела)</div>
+                  <div className="layers-list">
+                    {(
+                      [
+                        'head',
+                        'torso',
+                        'cape',
+                        'weapon',
+                        'frontArm',
+                        'backArm',
+                        'leftLeg',
+                        'rightLeg',
+                      ] as PartName[]
+                    ).map((p) => (
+                      <button
+                        key={p}
+                        className={`layer-btn ${activePart === p ? 'selected' : ''}`}
+                        onClick={() => setActivePart(p)}
+                        type="button"
+                      >
+                        <span>{PART_LABELS[p]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <button className="btn" onClick={handleRebuildAnimations} type="button">
+                  <RefreshCw size={14} />
+                  Пересобрать кадры из базы
+                </button>
+              )}
+            </>
           )}
         </aside>
 
@@ -1053,13 +1330,15 @@ export function App() {
                 <Grid size={14} />
                 Сетка
               </button>
-              <button
-                className={`btn ${mirrorX ? 'btn-active' : ''}`}
-                onClick={() => setMirrorX(!mirrorX)}
-                type="button"
-              >
-                Зеркало X
-              </button>
+              {editMode !== 'skeleton' && (
+                <button
+                  className={`btn ${mirrorX ? 'btn-active' : ''}`}
+                  onClick={() => setMirrorX(!mirrorX)}
+                  type="button"
+                >
+                  Зеркало X
+                </button>
+              )}
               {editMode === 'frame' && (
                 <button
                   className={`btn ${onionSkin ? 'btn-active' : ''}`}
@@ -1078,7 +1357,12 @@ export function App() {
               width={canvasPx}
               height={canvasPx}
               className="pixel-canvas"
-              style={{ width: '100%', maxWidth: 512, aspectRatio: '1 / 1' }}
+              style={{
+                width: '100%',
+                maxWidth: 512,
+                aspectRatio: '1 / 1',
+                cursor: editMode === 'skeleton' ? (hoveredJoint ? 'grab' : 'default') : 'crosshair',
+              }}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
@@ -1089,6 +1373,7 @@ export function App() {
 
           <span className="hint-text">
             Холст {gridSize}×{gridSize} • Ракурс: {VIEW_LABELS[view]}
+            {editMode === 'skeleton' && hoveredJoint ? ` • ${JOINT_LABELS[hoveredJoint]}` : ''}
           </span>
         </section>
 
@@ -1155,13 +1440,18 @@ export function App() {
 
           <div>
             <div className="section-title">Кадры (нажмите для правки)</div>
-            <div className="frames-strip">
+            <div
+              className="frames-strip"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(3, frameCount)}, 1fr)`,
+              }}
+            >
               {animations[activeAnim].map((grid, idx) => (
                 <FrameThumb
                   key={idx}
                   grid={grid}
                   label={`#${idx + 1}`}
-                  selected={selectedFrameIdx === idx}
+                  selected={selectedFrameIdx % frameCount === idx}
                   onClick={() => {
                     setSelectedFrameIdx(idx);
                     setIsPlaying(false);
@@ -1199,14 +1489,14 @@ export function App() {
                 type="button"
               >
                 <Download size={15} />
-                Sprite Sheet PNG (4×4)
+                Sprite Sheet PNG ({frameCount}×4)
               </button>
 
               <button
                 className="btn"
                 onClick={() =>
                   exportSingleFramePng(
-                    animations[activeAnim][selectedFrameIdx],
+                    animations[activeAnim][selectedFrameIdx % frameCount],
                     `character-${view}.png`
                   )
                 }
@@ -1219,7 +1509,10 @@ export function App() {
               <button
                 className="btn"
                 onClick={() =>
-                  exportJsonData({ prompt, viewsParts, viewsAnims }, 'pixelforge-project.json')
+                  exportJsonData(
+                    { prompt, viewsParts, viewsAnims, viewsSkels },
+                    'pixelforge-project.json'
+                  )
                 }
                 type="button"
               >
